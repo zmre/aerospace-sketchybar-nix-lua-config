@@ -245,16 +245,21 @@ if.app-id = 'tv.plex.desktop'
 run = ['move-node-to-workspace Y']
 
 [[on-window-detected]]
-if.app-id = 'co.noteplan.NotePlan3'
+if.app-id = 'com.apple.news'
 run = ['move-node-to-workspace N']
 
 [[on-window-detected]]
-if.app-id = 'com.neovide.neovide'
+if.app-id = 'com.tapbots.Ivory'
 run = ['move-node-to-workspace N']
 
 [[on-window-detected]]
-if.app-id = 'com.apple.Notes'
+if.app-name-regex-substring = 'Reddit'
 run = ['move-node-to-workspace N']
+
+[[on-window-detected]]
+if.app-id = 'im.riot.app'
+run = ['move-node-to-workspace N']
+
 
 [[on-window-detected]]
 if.app-id = 'us.zoom.xos'

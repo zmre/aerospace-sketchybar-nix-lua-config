@@ -79,10 +79,13 @@ void ax_print_menu_options(AXUIElementRef app) {
         CFTypeRef title = ax_get_title(item);
 
         if (title) {
-          uint32_t buffer_len = 2*CFStringGetLength(title);
-          char buffer[2*CFStringGetLength(title)];
-          CFStringGetCString(title, buffer, buffer_len, kCFStringEncodingUTF8);
-          printf("%s\n", buffer);
+          CFIndex max_len = CFStringGetMaximumSizeForEncoding(
+            CFStringGetLength(title), kCFStringEncodingUTF8);
+          if (max_len < 1) max_len = 1;
+          char buffer[max_len];
+          if (CFStringGetCString(title, buffer, max_len, kCFStringEncodingUTF8)) {
+            printf("%s\n", buffer);
+          }
           CFRelease(title);
         }
       }

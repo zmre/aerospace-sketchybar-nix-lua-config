@@ -18,15 +18,51 @@ end
 
 local MONO = settings.font.numbers
 local MAX_ROWS = 12
--- One printf-style layout string shared by the header and every row so columns
--- line up under a monospace font. Widths: project, title, age, ctx, mode.
-local ROW_FMT = "%-14s  %-30s  %5s  %5s  %-8s"
+-- Column helpers below operate on characters (UTF-8-aware), not bytes, so the
+-- layout lines up under the monospace font even for multibyte content.
+local function char_count(s)
+  local n = 0
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b < 0x80 or b >= 0xC0 then n = n + 1 end
+  end
+  return n
+end
 
+-- Truncate to at most n characters without cutting a multibyte character in
+-- half; when cut, the result ends with "…".
 local function trunc(s, n)
   s = tostring(s or "")
-  if #s > n then return s:sub(1, n - 1) .. "…" end
-  return s
+  if char_count(s) <= n then return s end
+  if n <= 1 then return "…" end
+  local out, count, i = {}, 0, 1
+  while i <= #s do
+    local b = s:byte(i)
+    local len = 1
+    if b >= 0xC0 and b < 0xE0 then len = 2
+    elseif b >= 0xE0 and b < 0xF0 then len = 3
+    elseif b >= 0xF0 and b < 0xF8 then len = 4
+    end
+    local end_i = math.min(i + len - 1, #s)
+    out[#out + 1] = s:sub(i, end_i)
+    count = count + 1
+    i = end_i + 1
+    if count == n - 1 then break end
+  end
+  return table.concat(out) .. "…"
 end
+
+-- Pad to a character width (not byte width) so columns line up under the
+-- monospace font even for multibyte content.
+local function pad(s, width)
+  s = tostring(s or "")
+  return s .. string.rep(" ", math.max(0, width - char_count(s)))
+end
+
+-- One layout string shared by the header and every row. Widths:
+-- project, title, age, ctx, mode.
+local ROW_FMT = "%s  %s  %5s  %5s  %s"
+
 
 local claude = sbar.add("item", "widgets.claude", {
   position = "right",
@@ -56,7 +92,7 @@ local header = sbar.add("item", "widgets.claude.header", {
   drawing = false,
   icon = { string = " ", font = { size = 12.0 }, padding_left = 8, padding_right = 6 },
   label = {
-    string = string.format(ROW_FMT, "PROJECT", "TITLE", "AGE", "CTX", "MODE"),
+    string = string.format(ROW_FMT, pad("PROJECT", 14), pad("TITLE", 30), "AGE", "CTX", pad("MODE", 8)),
     font = { family = MONO, style = settings.font.style_map["Bold"], size = 11.0 },
     color = colors.grey,
     align = "left",
@@ -134,7 +170,7 @@ local function populate()
           drawing = true,
           icon = { string = dot },
           label = {
-            string = string.format(ROW_FMT, trunc(project, 14), trunc(title, 30), age, ctx, trunc(mode, 8)),
+            string = string.format(ROW_FMT, pad(trunc(project, 14), 14), pad(trunc(title, 30), 30), age, ctx, pad(trunc(mode, 8), 8)),
             color = col,
           },
         })

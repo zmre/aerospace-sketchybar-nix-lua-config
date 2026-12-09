@@ -115,6 +115,11 @@ if.app-id = 'com.superlogical.rex'
 run = ['move-node-to-workspace W']
 
 [[on-window-detected]]
+if.app-id = 'com.superlogical.rex'
+if.window-title-regex-substring = '^Settings'
+run = ['layout floating']
+
+[[on-window-detected]]
 if.app-id = 'com.googlecode.iterm2'
 run = ['move-node-to-workspace I']
 

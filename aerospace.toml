@@ -249,6 +249,10 @@ if.app-id = 'com.apple.news'
 run = ['move-node-to-workspace N']
 
 [[on-window-detected]]
+if.app-id = 'com.apple.stocks'
+run = ['move-node-to-workspace N']
+
+[[on-window-detected]]
 if.app-id = 'com.tapbots.Ivory'
 run = ['move-node-to-workspace N']
 

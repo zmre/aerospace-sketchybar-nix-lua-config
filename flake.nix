@@ -22,6 +22,19 @@
         config = {allowUnfree = true;};
         overlays = [
           (final: prev: {
+            # nixpkgs lags AeroSpace releases; its recipe just unpacks the
+            # upstream prebuilt zip, so swap in a newer release. Pin lives in
+            # aerospace-version.nix and is bumped by update.sh.
+            aerospace = let
+              pin = import ./aerospace-version.nix;
+            in
+              prev.aerospace.overrideAttrs (_: {
+                inherit (pin) version;
+                src = prev.fetchzip {
+                  url = "https://github.com/nikitabobko/AeroSpace/releases/download/v${pin.version}/AeroSpace-v${pin.version}.zip";
+                  inherit (pin) hash;
+                };
+              });
             sketchybar = prev.sketchybar.overrideAttrs (oldAttrs: {
               src = inputs.sketchybar;
               # Workaround for cctools ld crashing on Darwin (nixpkgs#540408):

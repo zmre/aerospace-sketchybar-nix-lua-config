@@ -25,6 +25,13 @@ exec-on-workspace-change = ['/bin/bash', '-c',
 
 start-at-login = true
 
+# 2026-12-22 experimental native macOS tab support (Finder, Ghostty, etc.), added in 0.22.0-Beta.
+# See https://github.com/nikitabobko/AeroSpace/issues/68 and feedback thread discussions/2446.
+# Requires a full AeroSpace restart; reload-config only warns.
+# Known caveats: close/close-all-windows-but-current close the tab rather than the window (#2431),
+# and tab switches emit window-detected events with new ids (#2429).
+experimental-native-tabs = true
+
 # Normalizations. See: https://nikitabobko.github.io/AeroSpace/guide#normalization
 enable-normalization-flatten-containers = true
 enable-normalization-opposite-orientation-for-nested-containers = true
@@ -221,12 +228,11 @@ if.window-title-regex-substring = 'In Your Face Alert'
 run = ['layout floating']
 check-further-callbacks = false
 
-# 2025-02-13 unfortunately, tiling and tabs still play poorly together unless you float ghostty windows
-# https://github.com/nikitabobko/AeroSpace/issues/68
-# And ghostty says maybe they'll implement custom tabs at some point but it isn't a priority
-[[on-window-detected]]
-if.app-id = 'com.mitchellh.ghostty'
-run = ['layout floating']
+# 2025-02-13 ghostty used to be floated here because tiling and native tabs played poorly together
+# (https://github.com/nikitabobko/AeroSpace/issues/68).
+# 2026-12-22 removed now that experimental-native-tabs is on; floating windows with tabs actually
+# misbehave under that flag (#2428: switching tabs moves focus to a tiling window).
+# The ghost-nvim / ghost-yazi popups above still float via their title rules.
 
 [[on-window-detected]]
 if.app-id = 'com.apple.TV'
@@ -306,10 +312,14 @@ outer.right =      [ {monitor."built-in" = 6}, 10 ]
 # not plugged in
 # 1 | Built-in Retina Display
 
-B = ['LG Ultra HD', 'built-in'] # browser to big vertical secondary monitor
-Y = ['LG Ultra HD', 'built-in'] # youtube to big vertical secondary monitor
-O = ['LG Ultra HD', 'built-in'] # youtube to big vertical secondary monitor
-V = ['RODE_RCV', 'built-in']    # video meetings to teleprompter
+#
+# 'main' is a final always-matching fallback: in clamshell mode (no built-in) with the named monitor
+# unplugged, nothing else matches, which is the code path behind crashes/hangs in
+# discussions/2448 and discussions/2460.
+B = ['LG Ultra HD', 'built-in', 'main'] # browser to big vertical secondary monitor
+Y = ['LG Ultra HD', 'built-in', 'main'] # youtube to big vertical secondary monitor
+O = ['LG Ultra HD', 'built-in', 'main'] # youtube to big vertical secondary monitor
+V = ['RODE_RCV', 'built-in', 'main']    # video meetings to teleprompter
 
 
 # 'main' binding mode declaration

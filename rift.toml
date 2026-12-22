@@ -1,0 +1,612 @@
+# Rift trial config: a port of aerospace.toml to Rift 0.9.4 (see README "Rift (trial)").
+# Docs: https://rift.software/reference/configuration/
+#
+# Like aerospace.toml this is a template: flake.nix swaps the ALLCAPS placeholders for store
+# paths and writes the result to share/rift.toml.  The build validates the result against the
+# rift-docs JSON schema plus the checks Rift itself runs at startup, because Rift refuses to
+# start on a bad config (and under launchd's KeepAlive that's a crash loop).
+#
+# Rift reads exactly the [keys] below.  Unlike AeroSpace it doesn't merge anything in from its
+# defaults, so every binding lives in this file.
+#
+# Things AeroSpace had that have no Rift setting:
+# - after-login-command / start-at-login: launchd starts pwrift instead (README has the snippet).
+# - exec-on-workspace-change: the bar subscribes to Rift's events directly over Mach IPC.
+# - experimental-native-tabs: Rift always handles native macOS tabs; there's no flag.
+# - enable-normalization-*: Rift's traditional layout is i3-style and has no normalization knobs.
+# - default-root-container-orientation = 'auto': Rift always starts a workspace horizontal; a
+#   tall monitor doesn't get a vertical root.  Alt+Slash flips it.
+# - automatically-unhide-macos-hidden-apps: no equivalent; hidden apps stay hidden.
+# - key-mapping preset: Rift resolves key names through the current keyboard layout, qwerty here.
+# - [exec.env-vars] PATH: Rift passes its own environment to everything it spawns, so pwrift
+#   exports the same PATH before it execs Rift.
+
+[settings]
+# I don't want animations
+animate = false
+
+# AeroSpace manages every Space from the start; Rift's default is to wait for a per-Space toggle.
+default_disable = false
+
+# Mouse follows focus when focus changes.  Same reasoning as AeroSpace's on-focused-monitor-changed = []:
+# if I click to open three links in an email, I don't want my mouse jumping after each one.
+# AeroSpace: one exception.  Rift's focus_display always warps the mouse onto the target display,
+# regardless of this setting, so Alt+Z/X/C will move the pointer.
+mouse_follows_focus = false
+mouse_hides_on_focus = false
+focus_follows_mouse = false
+
+# Activating an app whose window lives on another workspace switches to that workspace,
+# which is what AeroSpace does too.  This is Rift's default; spelled out to be explicit.
+auto_switch_workspace_on_activation = true
+
+# Reload when the config file changes.  Nearly a no-op here: the config is an immutable store
+# path, so a rebuild produces a *new* file and pwrift has to be restarted to pick it up.
+hot_reload = true
+
+# AeroSpace's after-startup-command, minus the aerospace_started trigger (the bar talks to Rift
+# directly and resyncs on its own when Rift shows up).
+# JankyBorders has a built-in detection of already running process, so it won't be run twice.
+# AeroSpace: Rift waits on and captures the output of everything it runs, so a long-lived
+# process launched straight from here would pin a thread and its pipes forever.  pwrift-detach is
+# this config's exec-and-forget: it backgrounds the command with stdio pointed at
+# ~/Library/Logs/pwrift/<program>.log and returns immediately.
+# Entries are split on whitespace (quotes group), with no shell involved.
+run_on_start = [
+  "PWRIFTDETACHBIN BORDERSBIN active_color=0xffe1e3e4 inactive_color=0xff494d64 width=5.0",
+  "PWRIFTDETACHBIN SKETCHYBARBIN -c NIXPATHTOSKETCHYCONFIG",
+]
+
+# See: https://rift.software/layouts/traditional/
+# Traditional is the i3-style tree, the closest thing to AeroSpace's tiles + accordion.
+[settings.layout]
+mode = "traditional"
+
+# AeroSpace's accordion-padding.  A stack here is AeroSpace's accordion: how many points of
+# each stacked window peek out from behind the focused one.
+[settings.layout.stack]
+stack_offset = 100
+
+# Gaps between windows (inner) and between monitor edges (outer).
+# AeroSpace: there are no per-monitor lists here.  per_display tables are keyed by display UUID
+# only (no names, no patterns), and an override replaces the whole outer or inner table: any
+# side it leaves out becomes 0, not the global value.  flake.nix generates those tables from
+# rift-displays.nix (run pwrift-displays to fill it in), so until the UUIDs are pinned every
+# display gets the defaults below:
+# - built-in: 6 everywhere (inner and outer)
+# - RODE_RCV: outer top 10, other sides 10, inner unchanged
+[settings.layout.gaps.outer]
+top = 46
+left = 10
+bottom = 10
+right = 10
+
+[settings.layout.gaps.inner]
+horizontal = 10
+vertical = 10
+
+# @RIFT_PER_DISPLAY_GAPS@
+
+# SketchyBar is the workspace UI, so keep Rift's own menu bar item off.
+[settings.ui.menu_bar]
+enabled = false
+
+# Rift draws a tab strip on stacks; AeroSpace's accordion had none.  Flip to true to try it.
+[settings.ui.stack_line]
+enabled = false
+
+# See: https://rift.software/guides/workspaces/
+[virtual_workspaces]
+enabled = true
+# global: one shared list of workspaces across every display.  Each workspace belongs to one
+# display at a time, and switching to it moves focus to that display.
+# AeroSpace: switching to a workspace that isn't visible pulls it onto the *focused* monitor.
+# Rift never does that.  The workspace stays on its display and focus goes there, which is
+# why every workspace below has a home display.
+mode = "global"
+default_workspace_count = 25
+workspace_names = [
+  "1", "2", "3", "4", "5", "6", "7", "8", "9",
+  "A", "B", "D", "E", "G", "I", "M", "N", "O", "P", "Q", "S", "U", "V", "W", "Y",
+]
+default_workspace = 0
+# Send windows matched by app_rules to their workspace (AeroSpace's move-node-to-workspace in
+# on-window-detected).
+auto_assign_windows = true
+# AeroSpace ran on-window-detected once per window, so rules only see the title the window had
+# when it appeared.  Turn this on if the ghost-nvim/ghost-yazi popups don't float because
+# Ghostty sets the title too late.
+reapply_app_rules_on_title_change = false
+
+# AeroSpace's workspace-to-monitor-force-assignment.
+# plugged in
+# 1 | LG Ultra HD          (secondary left)
+# 2 | LG UltraFine         (main central)
+# 3 | RODE_RCV             (tertiary right)
+# not plugged in
+# 1 | Built-in Retina Display
+#
+# AeroSpace: names here must equal the display's name exactly (case-sensitive, no regex or
+# substring matching), "builtin" is a keyword, and a display UUID works too.  pwrift-displays
+# prints both.  When nothing in a list is attached, Rift places the workspace on its own, so
+# there's no need for AeroSpace's trailing 'main' catch-all.
+workspace_rules = [
+  { workspace = "B", display = ["LG Ultra HD", "builtin"] }, # browser to big vertical secondary monitor
+  { workspace = "Y", display = ["LG Ultra HD", "builtin"] }, # youtube to big vertical secondary monitor
+  { workspace = "O", display = ["LG Ultra HD", "builtin"] }, # orion to big vertical secondary monitor
+  { workspace = "V", display = ["RODE_RCV", "builtin"] },    # video meetings to teleprompter
+
+  # Not in aerospace.toml.  Without a home, global mode deals the unpinned workspaces out
+  # across all displays in contiguous blocks, so Alt+M could land on the teleprompter.  These
+  # give the rest a home on the main display.  Alt+Ctrl+Z/C (move workspace to display) still
+  # moves one somewhere else for the session.
+  { workspace = "1", display = ["LG UltraFine", "builtin"] },
+  { workspace = "2", display = ["LG UltraFine", "builtin"] },
+  { workspace = "3", display = ["LG UltraFine", "builtin"] },
+  { workspace = "4", display = ["LG UltraFine", "builtin"] },
+  { workspace = "5", display = ["LG UltraFine", "builtin"] },
+  { workspace = "6", display = ["LG UltraFine", "builtin"] },
+  { workspace = "7", display = ["LG UltraFine", "builtin"] },
+  { workspace = "8", display = ["LG UltraFine", "builtin"] },
+  { workspace = "9", display = ["LG UltraFine", "builtin"] },
+  { workspace = "A", display = ["LG UltraFine", "builtin"] },
+  { workspace = "D", display = ["LG UltraFine", "builtin"] },
+  { workspace = "E", display = ["LG UltraFine", "builtin"] },
+  { workspace = "G", display = ["LG UltraFine", "builtin"] },
+  { workspace = "I", display = ["LG UltraFine", "builtin"] },
+  { workspace = "M", display = ["LG UltraFine", "builtin"] },
+  { workspace = "N", display = ["LG UltraFine", "builtin"] },
+  { workspace = "P", display = ["LG UltraFine", "builtin"] },
+  { workspace = "Q", display = ["LG UltraFine", "builtin"] },
+  { workspace = "S", display = ["LG UltraFine", "builtin"] },
+  { workspace = "U", display = ["LG UltraFine", "builtin"] },
+  { workspace = "W", display = ["LG UltraFine", "builtin"] },
+]
+
+# AeroSpace's [[on-window-detected]].  See: https://rift.software/guides/app-rules/
+#
+# How the two differ:
+# - AeroSpace runs the first matching callback in file order (check-further-callbacks defaults
+#   to false).  Rift ranks matching rules by how many conditions they have (more wins), then by
+#   whether they name the app, then by file order.  Rift 0.9.4 takes each action (workspace,
+#   floating, manage) from the best-ranked rule that sets it, while the current docs say only the
+#   winning rule applies.  Each rule below is written to come out the same under either reading,
+#   which also makes it match AeroSpace's first-match.
+# - app_id is an exact bundle id match (case-insensitive) and needs a dot in it.
+# - app_name is a case-insensitive substring match that runs both ways: "Gmail" also matches an
+#   app named "Mail".  That's harmless here because both go to E.
+# - title_regex is case-insensitive.
+# - Identical matchers are a startup error, so InDesign appears only once (aerospace.toml has it twice).
+# - manage = false leaves a window to macOS.  Rift doesn't tile it, assign it, or hide it on
+#   workspace switches, so it effectively shows on every workspace of its display.  That's the
+#   "sticky" behavior AeroSpace never had and aerospaces.lua faked by chasing windows around.
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.tinyspeck.slackmacgap"
+workspace = "M"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.MobileSMS"
+workspace = "M"
+
+[[virtual_workspaces.app_rules]]
+app_id = "org.whispersystems.signal-desktop"
+workspace = "M"
+
+# Music's mini player will float and be put on all screens.  AeroSpace floated it (and
+# aerospaces.lua dragged it along between workspaces).  Unmanaged, it's simply left alone.
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.Music"
+title_regex = "MiniPlayer"
+manage = false
+
+# Picture-in-Picture (Safari, Chrome, Firefox, ...).  Not in aerospace.toml.  AeroSpace kept losing
+# track of these, so aerospaces.lua chased them between workspaces.  Leaving them unmanaged keeps them
+# visible on every workspace with no bar-side code.
+[[virtual_workspaces.app_rules]]
+title_regex = "^picture[- ]in[- ]picture$"
+manage = false
+
+[[virtual_workspaces.app_rules]]
+app_name = "IronstashApp"
+floating = true
+
+[[virtual_workspaces.app_rules]]
+app_name = "ironstash"
+floating = true
+
+# AeroSpace: 'layout tiling' becomes floating = false.
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.Music"
+floating = false
+workspace = "S"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.daisydiskapp.DaisyDisk"
+floating = true
+
+[[virtual_workspaces.app_rules]]
+app_id = "org.m0k.transmission"
+floating = true
+
+# InDesign and Aerospace don't get along. Trying floating.  (Listed twice in aerospace.toml.)
+[[virtual_workspaces.app_rules]]
+app_id = "com.adobe.InDesign"
+floating = true
+workspace = "P"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.spotify.client"
+workspace = "S"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.github.wez.wezterm"
+workspace = "W"
+
+# Rex settings float.  Two conditions outrank the plain Rex rule below, so this wins for
+# matching windows no matter the order.
+[[virtual_workspaces.app_rules]]
+app_id = "com.superlogical.rex"
+title_regex = "^Settings"
+floating = true
+workspace = "W"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.superlogical.rex"
+workspace = "W"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.googlecode.iterm2"
+workspace = "I"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.mail"
+workspace = "E"
+
+[[virtual_workspaces.app_rules]]
+app_id = "ch.protonmail.desktop"
+workspace = "E"
+
+# gmail web app (com.apple.Safari.WebApp.<uuid>) -- matching on app name instead
+[[virtual_workspaces.app_rules]]
+app_name = "Gmail"
+workspace = "E"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.Safari"
+workspace = "B"
+
+[[virtual_workspaces.app_rules]]
+app_name = "Reader"
+workspace = "B"
+
+# Orion browser send to its own workspace, O
+[[virtual_workspaces.app_rules]]
+app_id = "com.kagi.kagimacOS"
+workspace = "O"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.iCal"
+workspace = "D"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.flexibits.fantastical2.mac"
+workspace = "D"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.reminders"
+workspace = "D"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.adobe.LightroomClassicCC7"
+workspace = "P"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.Photos"
+workspace = "P"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.adobe.Photoshop"
+workspace = "P"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.adobe.illustrator"
+workspace = "P"
+
+# news seems to rebel against being placed -- except only sometimes?  (Floating it is still
+# commented out in aerospace.toml; News goes to N below.)
+
+[[virtual_workspaces.app_rules]]
+app_id = "85C27NK92C.com.flexibits.fantastical2.mac.helper"
+floating = true
+
+[[virtual_workspaces.app_rules]]
+app_name = "BlockBlock Alert"
+floating = true
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.kapeli.dashdoc"
+floating = true
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.markmcguill.strongbox.mac"
+floating = true
+
+# Ghostty popups launched from service mode (Y and N).  aerospace.toml matched the title alone;
+# scoping to Ghostty keeps any other window that happens to have this title tiled.
+[[virtual_workspaces.app_rules]]
+app_id = "com.mitchellh.ghostty"
+title_substring = "ghost-nvim"
+floating = true
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.mitchellh.ghostty"
+title_substring = "ghost-yazi"
+floating = true
+
+[[virtual_workspaces.app_rules]]
+title_substring = "In Your Face Alert"
+floating = true
+
+# 2025-02-13 ghostty used to be floated here because tiling and native tabs played poorly together
+# (https://github.com/nikitabobko/AeroSpace/issues/68).
+# 2026-12-22 removed now that experimental-native-tabs is on.  Rift handles native tabs on its own,
+# so Ghostty stays tiled here too.  The ghost-nvim / ghost-yazi popups above still float via
+# their title rules.
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.TV"
+workspace = "Y"
+
+[[virtual_workspaces.app_rules]]
+app_id = "io.freetubeapp.freetube"
+workspace = "Y"
+
+[[virtual_workspaces.app_rules]]
+app_name = "mpv"
+workspace = "Y"
+
+[[virtual_workspaces.app_rules]]
+app_id = "tv.plex.desktop"
+workspace = "Y"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.news"
+workspace = "N"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.apple.stocks"
+workspace = "N"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.tapbots.Ivory"
+workspace = "N"
+
+[[virtual_workspaces.app_rules]]
+app_name = "Reddit"
+workspace = "N"
+
+[[virtual_workspaces.app_rules]]
+app_id = "im.riot.app"
+workspace = "N"
+
+[[virtual_workspaces.app_rules]]
+app_id = "us.zoom.xos"
+workspace = "V"
+
+[[virtual_workspaces.app_rules]]
+app_id = "com.microsoft.teams2"
+workspace = "V"
+
+[[virtual_workspaces.app_rules]]
+app_id = "Cisco-Systems.Spark" # webex
+workspace = "V"
+
+
+# AeroSpace's [mode.main.binding].  See: https://rift.software/reference/configuration/keybindings/
+#
+# Keys are "Modifier + Modifier + Key".  Modifiers: Alt (Option), Ctrl, Shift, Cmd (Meta).
+# Key names: letters, digits, F1-F20, Slash, Comma, Period, Minus, Equal, Semicolon, Quote,
+# Backslash, BracketLeft/BracketRight, Space, Tab, Enter, Escape, Backspace, Left/Right/Up/Down.
+# A value is one command or an array of commands run in order.  Rift only intercepts bound keys;
+# everything else passes through to the app, in every binding mode.
+[keys]
+
+# AeroSpace: 'layout tiles horizontal vertical' / 'layout accordion horizontal vertical'.  In Rift a
+# stack is a container mode you toggle in and out of (Alt+Comma), and Alt+Slash flips the
+# orientation of whatever container you're in, stacks included.
+"Alt + Slash" = "toggle_orientation"
+"Alt + Comma" = "toggle_stack"
+
+# AeroSpace focused across monitors and wrapped around all of them
+# (--boundaries all-monitors-outer-frame --boundaries-action wrap-around-all-monitors).  Rift's
+# move_focus also steps onto the neighboring display at an edge, but stops at the outermost one
+# instead of wrapping.
+"Alt + H" = { move_focus = "left" }
+"Alt + J" = { move_focus = "down" }
+"Alt + K" = { move_focus = "up" }
+"Alt + L" = { move_focus = "right" }
+
+"Alt + Shift + H" = { move_node = "left" }
+"Alt + Shift + J" = { move_node = "down" }
+"Alt + Shift + K" = { move_node = "up" }
+"Alt + Shift + L" = { move_node = "right" }
+
+# AeroSpace resized by 50 points ('resize smart -50/+50').  Rift steps by 5% of the container and
+# doesn't resize floating windows at all.
+"Alt + Shift + Minus" = { resize_window_shrink = "smart" }
+"Alt + Shift + Equal" = { resize_window_grow = "smart" }
+
+# fullscreen without a subsequent on/off will toggle.  AeroSpace's fullscreen keeps the outer gaps,
+# which is Rift's toggle_fullscreen_within_gaps (plain toggle_fullscreen covers the whole display).
+"Alt + F" = "toggle_fullscreen_within_gaps"
+# toggle layout for focused window between floating and tiling
+"Alt + T" = "toggle_window_floating"
+
+"Alt + Ctrl + H" = { join_window = "left" }
+"Alt + Ctrl + J" = { join_window = "down" }
+"Alt + Ctrl + K" = { join_window = "up" }
+"Alt + Ctrl + L" = { join_window = "right" }
+
+# next/prev occupied space on current monitor.  AeroSpace piped list-workspaces into 'workspace
+# next'; Rift has no "only these workspaces" filter, so pwrift-workspace-cycle asks rift-cli for
+# the focused display's occupied (or visible) workspaces and switches by index, wrapping around.
+"Alt + Ctrl + N" = { exec = ["PWRIFTCYCLEBIN", "next"] }
+"Alt + Ctrl + P" = { exec = ["PWRIFTCYCLEBIN", "prev"] }
+# next/prev space -- any monitor and occupied or unoccupied.  Wraps unless prevent_wrapping is set.
+"Alt + Ctrl + Shift + N" = "next_workspace"
+"Alt + Ctrl + Shift + P" = "prev_workspace"
+
+# plugged in
+# 1 | LG Ultra HD          (secondary left)
+# 2 | LG UltraFine         (main central)
+# 3 | RODE_RCV             (tertiary right)
+# not plugged in
+# 1 | Built-in Retina Display
+# Rift numbers displays left to right (then top to bottom) from 0, the same ordering AeroSpace
+# numbers from 1, so monitor N here is index N-1.  Moving a window to a display focuses it there,
+# like --focus-follows-window.  Focusing a display warps the mouse onto it (see mouse_follows_focus).
+"Alt + Z" = { focus_display = 0 }
+"Alt + X" = { focus_display = 1 }
+"Alt + C" = { focus_display = 2 }
+"Alt + Shift + Z" = { move_window_to_display = { selector = 0 } }
+"Alt + Shift + X" = { move_window_to_display = { selector = 1 } }
+"Alt + Shift + C" = { move_window_to_display = { selector = 2 } }
+
+# move-workspace-to-monitor is crappy -- can only specify next/prev and not specific monitors
+# we'll just use z/c to mean prev/next.  Rift's version is directional (left/right) and the
+# workspace remembers its new display.  The bar hears about the move from Rift; the explicit
+# refresh is belt and braces, like the manual trigger the AeroSpace config needed.
+"Alt + Ctrl + Z" = [
+  { move_workspace_to_display = { selector = "left", wrap_around = true } },
+  { exec = ["SKETCHYBARBIN", "--trigger", "rift_refresh"] },
+]
+"Alt + Ctrl + C" = [
+  { move_workspace_to_display = { selector = "right", wrap_around = true } },
+  { exec = ["SKETCHYBARBIN", "--trigger", "rift_refresh"] },
+]
+
+# full reset.  Rift has no flatten-workspace-tree; balance (equalize window sizes) is the closest
+# reset it offers.
+"Alt + Shift + R" = ["reload_config", "balance"]
+
+# AeroSpace's 'workspace X'.  Rift resolves workspace names from workspace_names above.
+"Alt + 1" = { switch_to_workspace = "1" }
+"Alt + 2" = { switch_to_workspace = "2" }
+"Alt + 3" = { switch_to_workspace = "3" }
+"Alt + 4" = { switch_to_workspace = "4" }
+"Alt + 5" = { switch_to_workspace = "5" }
+"Alt + 6" = { switch_to_workspace = "6" }
+"Alt + 7" = { switch_to_workspace = "7" }
+"Alt + 8" = { switch_to_workspace = "8" }
+"Alt + 9" = { switch_to_workspace = "9" }
+"Alt + A" = { switch_to_workspace = "A" }
+"Alt + B" = { switch_to_workspace = "B" } # browsers excluding brave
+"Alt + D" = { switch_to_workspace = "D" } # "day": calendar and reminders
+"Alt + E" = { switch_to_workspace = "E" } # email apps
+"Alt + G" = { switch_to_workspace = "G" }
+"Alt + I" = { switch_to_workspace = "I" }
+"Alt + M" = { switch_to_workspace = "M" } # message apps like signal, slack, and messages
+"Alt + N" = { switch_to_workspace = "N" } # notes excluding the ghostty popup notes
+"Alt + O" = { switch_to_workspace = "O" }
+"Alt + P" = { switch_to_workspace = "P" } # photo apps
+"Alt + Q" = { switch_to_workspace = "Q" }
+"Alt + S" = { switch_to_workspace = "S" } # music/spotify
+"Alt + U" = { switch_to_workspace = "U" }
+"Alt + V" = { switch_to_workspace = "V" } # video meetings (except won't pin brave)
+"Alt + W" = { switch_to_workspace = "W" } # wezterm
+"Alt + Y" = { switch_to_workspace = "Y" } # youtube
+
+# AeroSpace's 'move-node-to-workspace --focus-follows-window X'.  The bare
+# { move_window_to_workspace = "X" } form doesn't follow; this table form does.
+"Alt + Shift + 1" = { move_window_to_workspace = { workspace = "1", follow = true } }
+"Alt + Shift + 2" = { move_window_to_workspace = { workspace = "2", follow = true } }
+"Alt + Shift + 3" = { move_window_to_workspace = { workspace = "3", follow = true } }
+"Alt + Shift + 4" = { move_window_to_workspace = { workspace = "4", follow = true } }
+"Alt + Shift + 5" = { move_window_to_workspace = { workspace = "5", follow = true } }
+"Alt + Shift + 6" = { move_window_to_workspace = { workspace = "6", follow = true } }
+"Alt + Shift + 7" = { move_window_to_workspace = { workspace = "7", follow = true } }
+"Alt + Shift + 8" = { move_window_to_workspace = { workspace = "8", follow = true } }
+"Alt + Shift + 9" = { move_window_to_workspace = { workspace = "9", follow = true } }
+"Alt + Shift + A" = { move_window_to_workspace = { workspace = "A", follow = true } }
+"Alt + Shift + B" = { move_window_to_workspace = { workspace = "B", follow = true } } # browsers excluding brave
+"Alt + Shift + D" = { move_window_to_workspace = { workspace = "D", follow = true } } # "day": calendar and reminders
+"Alt + Shift + E" = { move_window_to_workspace = { workspace = "E", follow = true } } # email apps
+"Alt + Shift + G" = { move_window_to_workspace = { workspace = "G", follow = true } }
+"Alt + Shift + I" = { move_window_to_workspace = { workspace = "I", follow = true } }
+"Alt + Shift + M" = { move_window_to_workspace = { workspace = "M", follow = true } } # message apps like signal, slack, and messages
+"Alt + Shift + N" = { move_window_to_workspace = { workspace = "N", follow = true } } # notes excluding the ghostty popup notes
+"Alt + Shift + O" = { move_window_to_workspace = { workspace = "O", follow = true } }
+"Alt + Shift + P" = { move_window_to_workspace = { workspace = "P", follow = true } } # photo apps
+"Alt + Shift + Q" = { move_window_to_workspace = { workspace = "Q", follow = true } }
+"Alt + Shift + S" = { move_window_to_workspace = { workspace = "S", follow = true } } # music/spotify
+"Alt + Shift + U" = { move_window_to_workspace = { workspace = "U", follow = true } }
+"Alt + Shift + V" = { move_window_to_workspace = { workspace = "V", follow = true } }
+"Alt + Shift + W" = { move_window_to_workspace = { workspace = "W", follow = true } } # wezterm
+"Alt + Shift + Y" = { move_window_to_workspace = { workspace = "Y", follow = true } } # youtube
+
+# AeroSpace's workspace-back-and-forth
+"Alt + Tab" = "switch_to_last_workspace"
+# AeroSpace's 'move-workspace-to-monitor --wrap-around next'
+"Alt + Shift + Tab" = [
+  { move_workspace_to_display = { selector = "right", wrap_around = true } },
+  { exec = ["SKETCHYBARBIN", "--trigger", "rift_refresh"] },
+]
+
+# See: https://rift.software/reference/configuration/binding-modes/
+# AeroSpace's 'main' mode is Rift's implicit "default" mode, which is what [keys] defines.
+"Alt + Shift + Semicolon" = { binding_mode = "service" }
+"Alt + R" = { binding_mode = "resize" }
+
+# 'service' binding mode declaration.
+[binding_modes.service]
+"Escape" = ["reload_config", { binding_mode = "default" }]
+# reset layout and restart sketchy etc.  Same caveats as AeroSpace: sketchybar -c is a no-op if
+# the bar is already running (it holds a lock file), and re-running borders retunes the running
+# instance, here to width 3.0 (startup uses 5.0, same as aerospace.toml).
+"R" = [
+  "balance",
+  "reload_config",
+  { exec = ["PWRIFTDETACHBIN", "BORDERSBIN", "active_color=0xffe1e3e4", "inactive_color=0xff494d64", "width=3.0"] },
+  { exec = ["PWRIFTDETACHBIN", "SKETCHYBARBIN", "-c", "NIXPATHTOSKETCHYCONFIG"] },
+  { exec = ["SKETCHYBARBIN", "--trigger", "rift_refresh"] },
+  { binding_mode = "default" },
+]
+
+# AeroSpace's backspace = close-all-windows-but-current has no Rift equivalent and is dropped.
+
+## launchers
+# Rift runs these without a shell, so every argument is its own array element.
+"Y" = [
+  { exec = ["/usr/bin/open", "-a", "/Applications/Ghostty.app", "-n", "--args", "--title=ghost-yazi", "--macos-titlebar-style=hidden", "-e", "yazi"] },
+  { binding_mode = "default" },
+]
+"N" = [
+  { exec = ["/usr/bin/open", "-a", "/Applications/Ghostty.app", "-n", "--args", "--title=ghost-nvim", "--macos-titlebar-style=hidden", "-e", "nvim"] },
+  { binding_mode = "default" },
+]
+"F" = [
+  { exec = ["/usr/bin/osascript", "-e", 'tell application "Finder" to make new Finder window'] },
+  { binding_mode = "default" },
+]
+
+# sticky is not yet supported https://github.com/nikitabobko/AeroSpace/issues/2
+# (Rift: unmanaged windows already behave that way; see the app_rules notes.)
+
+# AeroSpace's 'volume down/up/set 0'.  Rift has no volume command, so these go through
+# AppleScript, roughly one volume-key step (6%) at a time.  Up/Down stay in service mode like before.
+"Down" = { exec = ["/usr/bin/osascript", "-e", "set volume output volume ((output volume of (get volume settings)) - 6)"] }
+"Up" = { exec = ["/usr/bin/osascript", "-e", "set volume output volume ((output volume of (get volume settings)) + 6)"] }
+"Shift + Down" = [
+  { exec = ["/usr/bin/osascript", "-e", "set volume output volume 0"] },
+  { binding_mode = "default" },
+]
+
+# AeroSpace resized by 50 points; Rift steps by 5% of the container.
+[binding_modes.resize]
+"H" = { resize_window_shrink = "horizontal" }
+"J" = { resize_window_grow = "vertical" }
+"K" = { resize_window_shrink = "vertical" }
+"L" = { resize_window_grow = "horizontal" }
+"Enter" = { binding_mode = "default" }
+"Escape" = { binding_mode = "default" }

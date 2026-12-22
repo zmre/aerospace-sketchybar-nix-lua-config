@@ -50,11 +50,45 @@
         "type": "github"
       }
     },
+    "rift-docs": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797947634,
+        "narHash": "sha256-yEkv4gPRy7sO0pA5CFypPCMZxwupMN7WbssrNBqTH1c=",
+        "owner": "acsandmann",
+        "repo": "rift-docs",
+        "rev": "1fb8418abd53396dd899042967a5174c195adfe3",
+        "type": "github"
+      },
+      "original": {
+        "owner": "acsandmann",
+        "repo": "rift-docs",
+        "type": "github"
+      }
+    },
+    "rift-lua": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1788723545,
+        "narHash": "sha256-QFO3ed2zlmwSVfdvXxnxn80CNWiclOXW6V8OzgmogF4=",
+        "owner": "acsandmann",
+        "repo": "rift.lua",
+        "rev": "c5c087daf5da63e9b29e6c448ccabe364b7e13af",
+        "type": "github"
+      },
+      "original": {
+        "owner": "acsandmann",
+        "repo": "rift.lua",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs",
         "promise-lua": "promise-lua",
+        "rift-docs": "rift-docs",
+        "rift-lua": "rift-lua",
         "sbarlua": "sbarlua",
         "sketchybar": "sketchybar"
       }

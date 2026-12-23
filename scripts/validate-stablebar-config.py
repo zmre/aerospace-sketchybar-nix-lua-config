@@ -115,7 +115,7 @@ def check(config, schema_url):
             ids.add(wid)
             where = f"widgets.{wid}"
         if widget.get("type") == "agents":
-            report.error(where, "the agents widget's Connect edits ~/.claude/settings.json; use the pai-fleet script widget")
+            report.error(where, "the agents widget's Connect edits ~/.claude/settings.json; the Rex script widget (pwrift-bar-agents) needs no hooks")
         for key, command in commands_of(widget):
             check_store_paths(report, f"{where}.{key}", command)
 

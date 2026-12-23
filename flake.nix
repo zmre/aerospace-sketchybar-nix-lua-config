@@ -773,13 +773,25 @@
         popupBackground = "#2c2e34c0";
       };
 
-      # Script widget: current weather from wttr.in, located by the Mac's IP
-      # address, so no place name lives in this repo.  Prints the JSON StableBar
-      # reads from a script (`text` is required).  Offline, or on anything it
-      # can't read, it prints a hidden widget and exits 0: StableBar shows an
-      # error badge for a failing script, even over `hidden`.  Units follow
-      # System Settings > General > Language & Region > Temperature.
-      # PWRIFT_WEATHER_URL and PWRIFT_WEATHER_UNIT are for tests.
+      # Where the weather widget reports for, as wttr.in takes a place: a city
+      # with its state or country ("Portland,OR", "Paris,France"), an airport
+      # code ("SFO"), or a ZIP code.  Pinned so wttr.in doesn't guess from the
+      # Mac's IP address.
+      weatherLocation = "Boulder,CO";
+      # wttr.in reads `+` as a space in the place; commas stay as they are,
+      # and other ASCII outside A-Z, a-z, 0-9 and -._~ is percent-encoded.
+      # Non-ASCII letters pass through as UTF-8.
+      wttrPlace = location:
+        lib.concatMapStringsSep "+" (word: lib.replaceStrings ["%2C"] [","] (lib.strings.escapeURL word))
+        (lib.splitString " " location);
+      weatherUrl = "https://wttr.in/${wttrPlace weatherLocation}?format=j1";
+
+      # Script widget: current weather at weatherLocation from wttr.in.
+      # Prints the JSON StableBar reads from a script (`text` is required).
+      # Offline, or on anything it can't read, it prints a hidden widget and
+      # exits 0: StableBar shows an error badge for a failing script, even over
+      # `hidden`.  Units follow System Settings > General > Language & Region >
+      # Temperature.  PWRIFT_WEATHER_URL and PWRIFT_WEATHER_UNIT are for tests.
       pwrift-bar-weather = pkgs.writeShellApplication {
         name = "pwrift-bar-weather";
         runtimeInputs = [pkgs.curl pkgs.jq];
@@ -801,7 +813,7 @@
             *) unit=C speed=Kmph speed_unit=km/h ;;
           esac
 
-          body=$(curl -fsS --max-time 10 "''${PWRIFT_WEATHER_URL:-https://wttr.in/?format=j1}" 2>/dev/null) || hidden
+          body=$(curl -fsS --max-time 10 "''${PWRIFT_WEATHER_URL:-${weatherUrl}}" 2>/dev/null) || hidden
           jq -ce --arg unit "$unit" --arg speed "$speed" --arg speed_unit "$speed_unit" '
             # wttr.in (WorldWeatherOnline) condition codes to SF Symbols.
             def symbol:
@@ -846,90 +858,348 @@
         '';
       };
 
-      # Script widget: the Claude fleet counter (claude.lua on branch main).
-      # One `pai-fleet --json` per run gives both the bar's counts and the
-      # popup's rows, with the same rules as `--counts` and `--rows`:
-      # - hidden while nothing runs (also when pai-fleet is missing or fails);
-      # - "🤖 N" running, plus " ⚠W" when W wait on a prompt; green, orange
-      #   while any waits, grey when only finished ones are left;
-      # - a red background for one refresh when prompts start waiting (the
-      #   0 -> >0 edge, not while they pile up), which stands in for the old
-      #   pulse; the previous waiting count lives in a file under TMPDIR;
-      # - popup rows most-attention-first, at most 12, 🔴/🟢/⚪ by state.
-      # pai-fleet comes from the login shell's PATH, which StableBar gives
-      # scripts.  PAI_FLEET, PWRIFT_AGENTS_STATE, and PWRIFT_NOW are for tests.
+      # Programs whose Rex status records count as coding agents, by the
+      # name they report (a record's effective_app).  Rex itself ships
+      # integrations for these (agentharness/known in the rex binary);
+      # Claude Code reports itself as claude-code.  A record in any other
+      # program counts too while it's blocked, i.e. waiting for you.
+      rexAgentApps = [
+        "claude-code"
+        "codex"
+        "opencode"
+        "gemini"
+        "gemini-cli"
+        "copilot"
+        "crush"
+        "pi"
+        "vibe"
+        "antigravity"
+        "amp"
+        "cursor-agent"
+        "aider"
+        "goose"
+      ];
+
+      # Script widget: the coding agents running in Rex terminals, from the
+      # status records Rex keeps for each terminal (block method
+      # program_status), so no agent hooks or other trackers are needed.
+      # One row per terminal, from its most urgent record (blocked, error,
+      # working, done, idle; the newest of equals).  A record only counts
+      # while its process is still the terminal's foreground program or one
+      # of that program's parents: Rex drops a record itself when the program
+      # leaves the foreground or about 2 s after it exits, and this covers
+      # those 2 s.  On the bar:
+      # - hidden with no agent panes, and when rex isn't on the login PATH or
+      #   its server isn't running (never started: --autostart=false);
+      # - "🤖 W" working, " ⚠B" when B wait for you, " ✗E" when E failed;
+      #   orange while any wait, else red while any failed, else green while
+      #   any work, else grey (all done or idle);
+      # - a red background for one refresh when agents start waiting (the
+      #   0 -> >0 edge); the previous count lives in a file under TMPDIR.
+      # The popup lists up to 12 panes, those waiting or failed first, then
+      # the oldest update first.  Clicking a row runs `--jump` for it;
+      # right-clicking the bar item jumps to the first row.
+      #
+      # --jump SESSION WINDOW BLOCK: `rex focus` makes the pane the focused
+      # one in its tab and the tab the active one in its session (server
+      # side); the Rex app on this Mac is then asked to show that session and
+      # tab (client action session.select, which needs Remote Control turned
+      # on in Rex; if Rex refuses, the popup says so until a later jump
+      # works); then, if all of Rex's windows sit on one Rift workspace that
+      # isn't showing, Rift switches to it; and last, Rex comes to the front.
+      #
+      # Each scan starts no rex call after 3 s, and each of its calls gives
+      # up after 1 s, so it ends inside the widget's 5 s timeout.  PWRIFT_REX,
+      # PWRIFT_RIFT_CLI, PWRIFT_OPEN, PWRIFT_AGENTS_STATE, and PWRIFT_NOW are
+      # for tests.
       pwrift-bar-agents = pkgs.writeShellApplication {
         name = "pwrift-bar-agents";
         runtimeInputs = [pkgs.jq];
         text = ''
+          usage() {
+            echo "usage: pwrift-bar-agents [--jump SESSION WINDOW BLOCK | --jump-first]" >&2
+            exit 2
+          }
+
+          self=$0
+          rex_bin=''${PWRIFT_REX:-$(command -v rex || true)}
+          rift_cli=''${PWRIFT_RIFT_CLI:-${pkgs.rift}/bin/rift-cli}
+          open_bin=''${PWRIFT_OPEN:-/usr/bin/open}
+          state=''${PWRIFT_AGENTS_STATE:-''${TMPDIR:-/tmp}/pwrift-bar-agents.blocked}
+          hint_file=$state.hint
+          remote_control_hint="Turn on Remote Control in Rex's settings so a click also switches Rex to that session."
+
+          # Never start a stopped server, and give up on a stuck one quickly.
+          rexc() {
+            "$rex_bin" --autostart=false --timeout 2s --color never "$@"
+          }
+          # The scan's calls, which normally take a few tens of milliseconds.
+          rexq() {
+            "$rex_bin" --autostart=false --timeout 1s --color never "$@"
+          }
+
           hidden() {
             printf '{"text":"","hidden":true}\n'
             exit 0
           }
 
-          fleet=''${PAI_FLEET:-pai-fleet}
-          state=''${PWRIFT_AGENTS_STATE:-''${TMPDIR:-/tmp}/pwrift-bar-agents.waiting}
-          command -v "$fleet" >/dev/null 2>&1 || hidden
-          sessions=$("$fleet" --json 2>/dev/null) || hidden
+          now_ms() {
+            local us=''${EPOCHREALTIME//[.,]/}
+            echo $((us / 1000))
+          }
 
-          waiting=$(jq -e '[.[] | select(.state == "waiting")] | length' <<<"$sessions" 2>/dev/null) || hidden
+          # The name of the git work tree holding directory $1, else of $1.
+          project_of() {
+            local dir=$1 d=$1
+            if [ -z "$dir" ]; then
+              return 0
+            fi
+            if [ "$dir" = "''${HOME:-}" ]; then
+              printf '~'
+              return 0
+            fi
+            while [ -n "$d" ] && [ "$d" != / ]; do
+              if [ -e "$d/.git" ]; then
+                printf '%s' "''${d##*/}"
+                return 0
+              fi
+              d=''${d%/*}
+            done
+            printf '%s' "''${dir##*/}"
+          }
+
+          # One JSON object per terminal block with status records.  Starts
+          # no call after 3 s, so with 1 s per call it ends within about 4 s.
+          scan() {
+            local deadline sessions s view b w status process title cwd
+            local -a session_ids
+            deadline=$(($(now_ms) + 3000))
+            over() { [ "$(now_ms)" -gt "$deadline" ]; }
+            sessions=$(rexq ls --json 2>/dev/null) || return 1
+            mapfile -t session_ids < <(jq -r '.sessions[]?.session_id // empty' <<<"$sessions" 2>/dev/null)
+            for s in "''${session_ids[@]}"; do
+              over && return 0
+              view=$(rexq api call -s "$s" session.view 2>/dev/null) || continue
+              while IFS=$'\t' read -r b w; do
+                over && return 0
+                status=$(rexq block call -s "$s" -b "$b" program_status 2>/dev/null) || continue
+                jq -e '(.records // []) | length > 0' <<<"$status" >/dev/null 2>&1 || continue
+                over && return 0
+                process=$(rexq block call -s "$s" -b "$b" process 2>/dev/null) || process=null
+                over && return 0
+                title=$(rexq block call -s "$s" -b "$b" title 2>/dev/null) || title=null
+                cwd=$(jq -r '.foreground.cwd? // empty' <<<"$process" 2>/dev/null) || cwd=""
+                jq -cn --arg session "$s" --arg window "$w" --arg block "$b" \
+                  --arg project "$(project_of "$cwd")" \
+                  --argjson view "$view" --argjson status "$status" \
+                  --argjson process "$process" --argjson title "$title" '
+                  {
+                    session: $session, window: $window, block: $block, project: $project,
+                    session_label: ($view.label // ""),
+                    window_label: (first($view.windows[]? | select(.window_id == $window) | .label) // ""),
+                    title: ($title.title? // ""),
+                    records: ($status.records // []),
+                    process: $process
+                  }' 2>/dev/null || true
+              done < <(jq -r '
+                .windows[]? as $w
+                | $w.layers[]?.blocks[]?
+                | select(.creator_name == "com.superlogical.terminal")
+                | [.block_id, $w.window_id] | @tsv' <<<"$view" 2>/dev/null)
+            done
+          }
+
+          # The scan's blocks to agent rows, attention first, then oldest.
+          agents() {
+            jq -sc --argjson now "''${PWRIFT_NOW:-$(/bin/date +%s)}" \
+              --argjson apps ${lib.escapeShellArg (builtins.toJSON rexAgentApps)} '
+              # RFC 3339 with fractional seconds and an offset, to epoch seconds.
+              def epoch:
+                (capture("^(?<t>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")? // null) as $m
+                | if $m == null then null
+                  else ($m.t + "Z" | fromdateiso8601)
+                    - (if $m.z == "Z" then 0
+                       else (if $m.z[0:1] == "-" then -1 else 1 end)
+                         * (($m.z[1:3] | tonumber) * 3600 + ($m.z[4:6] | tonumber) * 60)
+                       end)
+                  end;
+              def str: if . == null then "" else tostring end;
+              def clean: str | gsub("[\t\n\r]"; " ");
+              # Rex: treat a state you do not know as idle.
+              def known: if IN("idle", "working", "done", "blocked", "error") then . else "idle" end;
+              def rank: {blocked: 0, error: 1, working: 2, done: 3, idle: 4}[.];
+              def id($kind): type == "string" and test("^" + $kind + ":[0-9A-Za-z-]+$");
+              [
+                .[]
+                | . as $b
+                | ($b.process.foreground? // null) as $fg
+                | select($fg != null and ($fg.pid? | type) == "number")
+                | ([$fg.pid] + [$b.process.ancestors[]?.pid]) as $chain
+                | [
+                    $b.records[]?
+                    | .state = (.state | str | known)
+                    | select(.owner.pid? as $p | any($chain[]; . == $p))
+                    | select((.effective_app // .app // "") as $a | any($apps[]; . == $a) or .state == "blocked")
+                    | .epoch = ((.updated_at | str | epoch) // $now)
+                  ]
+                | select(length > 0)
+                | (sort_by([(.state | rank), -.epoch]) | first) as $r
+                | select(($b.session | id("session")) and ($b.window | id("window")) and ($b.block | id("block")))
+                | (($b.window_label | str | test("^Window [0-9a-f]{8}$")) and ($b.title | str) != "") as $untitled
+                | {
+                    session: $b.session,
+                    window: $b.window,
+                    block: $b.block,
+                    state: $r.state,
+                    epoch: $r.epoch,
+                    where: (($b.session_label | clean) + " › " + (if $untitled then $b.title else $b.window_label end | clean)),
+                    project: ($b.project | clean),
+                    doing: (
+                      if $r.state == "blocked" then
+                        ({permission: "needs permission", question: "has a question", auth: "needs a password"}[$r.kind | str] // "waiting for you")
+                      elif ($r.msg | str) != "" then $r.msg
+                      elif ($r.title | str) != "" then $r.title
+                      else $r.state
+                      end | clean)
+                  }
+              ]
+              | sort_by([(.state | IN("blocked", "error") | not), .epoch])'
+          }
+
+          jump() {
+            local session=$1 window=$2 block=$3 client out ws
+            if ! [[ $session =~ ^session:[0-9A-Za-z-]+$ && $window =~ ^window:[0-9A-Za-z-]+$ && $block =~ ^block:[0-9A-Za-z-]+$ ]]; then
+              echo "pwrift-bar-agents: not Rex session, window, and block IDs: $*" >&2
+              exit 2
+            fi
+            if [ -z "$rex_bin" ]; then
+              echo "pwrift-bar-agents: rex isn't on PATH" >&2
+              exit 0
+            fi
+            if ! rexc focus -s "$session" "$block" >/dev/null 2>&1; then
+              echo "pwrift-bar-agents: rex couldn't focus $block" >&2
+            fi
+            # The Rex app on this Mac: the newest app connected over the local socket.
+            client=$(rexc client ls --json 2>/dev/null | jq -r '
+              [.clients[]? | select(.info.kind? == "app" and .info.platform? == "macos" and .principal.transport? == "unix")]
+              | last | .client_id? // empty' 2>/dev/null) || client=""
+            if [ -n "$client" ]; then
+              if out=$("$rex_bin" --autostart=false --timeout 3s --color never -C "$client" \
+                'do' session.select "session_id=$session" "window_id=$window" 2>&1); then
+                /bin/rm -f "$hint_file"
+              else
+                case "$out" in
+                  *refused* | *[Rr]emote\ [Cc]ontrol*)
+                    printf '%s\n' "$remote_control_hint" >"$hint_file" 2>/dev/null || true
+                    ;;
+                esac
+                echo "pwrift-bar-agents: Rex didn't switch to $session: $out" >&2
+              fi
+            fi
+            # All of Rex's windows on one Rift workspace that isn't showing:
+            # switch to it.  (Rift's auto_switch_workspace_on_activation would
+            # too, but skips it in a few cases; with Rex windows on several
+            # workspaces, that is what decides.)
+            ws=$("$rift_cli" query workspaces 2>/dev/null | jq -r '
+              [.[]? | select(any(.windows[]?; .bundle_id? == "com.superlogical.rex"))]
+              | if length == 1 and (.[0].is_active | not) then .[0].index | tostring else empty end' 2>/dev/null) || ws=""
+            if [ -n "$ws" ]; then
+              "$rift_cli" execute workspace switch "$ws" >/dev/null 2>&1 || true
+            fi
+            "$open_bin" -b com.superlogical.rex >/dev/null 2>&1 || echo "pwrift-bar-agents: couldn't bring Rex to the front" >&2
+            exit 0
+          }
+
+          case "$#:''${1:-}" in
+            0:) ;;
+            4:--jump) jump "$2" "$3" "$4" ;;
+            1:--jump-first)
+              if [ -z "$rex_bin" ]; then
+                exit 0
+              fi
+              scanned=$(scan) || exit 0
+              first=$(agents <<<"$scanned" | jq -r 'first // empty | [.session, .window, .block] | @tsv' 2>/dev/null) || first=""
+              if [ -z "$first" ]; then
+                exit 0
+              fi
+              IFS=$'\t' read -r session window block <<<"$first"
+              jump "$session" "$window" "$block"
+              ;;
+            *) usage ;;
+          esac
+
+          if [ -z "$rex_bin" ]; then
+            hidden
+          fi
+          scanned=$(scan) || hidden
+          rows=$(agents <<<"$scanned" 2>/dev/null) || hidden
+
+          blocked=$(jq '[.[] | select(.state == "blocked")] | length' <<<"$rows") || hidden
           previous=$(/bin/cat "$state" 2>/dev/null || true)
-          printf '%s\n' "$waiting" >"$state" 2>/dev/null || true
+          printf '%s\n' "$blocked" >"$state" 2>/dev/null || true
           flash=false
-          if [ "''${previous:-0}" = 0 ] && [ "$waiting" -gt 0 ]; then
+          if [ "''${previous:-0}" = 0 ] && [ "$blocked" -gt 0 ]; then
             flash=true
           fi
+          hint=$(/bin/cat "$hint_file" 2>/dev/null || true)
 
           jq -ce \
             --argjson now "''${PWRIFT_NOW:-$(/bin/date +%s)}" \
             --argjson flash "$flash" \
+            --arg self "$self" --arg hint "$hint" \
             --arg green ${lib.escapeShellArg palette.green} --arg orange ${lib.escapeShellArg palette.orange} \
             --arg grey ${lib.escapeShellArg palette.grey} --arg red ${lib.escapeShellArg palette.red} '
             def count($s): map(select(.state == $s)) | length;
             def trunc($n): if length > $n then .[0:$n - 1] + "…" else . end;
             def age:
-              ($now - (.started_at // $now)) as $d
-              | if $d < 60 then "\($d)s"
+              ([$now - ., 0] | max) as $d
+              | if $d < 60 then "\($d | floor)s"
                 elif $d < 3600 then "\(($d / 60) | floor)m"
                 else "\(($d / 3600) | floor)h\((($d % 3600) / 60) | floor)m"
                 end;
-            def ctx: if .context_tokens != null then "\((.context_tokens / 1000) | floor)k" else "-" end;
-            def str: if . == null then "" else tostring end;
-            count("running") as $running
-            | count("waiting") as $waiting
-            | count("done") as $done
-            | if $running + $waiting + $done == 0 then {text: "", hidden: true}
+            count("working") as $working
+            | count("blocked") as $blocked
+            | count("error") as $error
+            | (count("done") + count("idle")) as $idle
+            | if length == 0 then {text: "", hidden: true}
               else
                 {
-                  text: ("🤖 \($running)" + (if $waiting > 0 then " ⚠\($waiting)" else "" end)),
-                  color: (if $waiting > 0 then $orange elif $running == 0 then $grey else $green end),
-                  tooltip: "\($running) running, \($waiting) waiting, \($done) done",
+                  text: ("🤖 \($working)"
+                    + (if $blocked > 0 then " ⚠\($blocked)" else "" end)
+                    + (if $error > 0 then " ✗\($error)" else "" end)),
+                  color: (if $blocked > 0 then $orange elif $error > 0 then $red elif $working > 0 then $green else $grey end),
+                  tooltip: ([
+                    "\($working) working",
+                    (if $blocked > 0 then "\($blocked) waiting for you" else empty end),
+                    (if $error > 0 then "\($error) failed" else empty end),
+                    (if $idle > 0 then "\($idle) idle" else empty end)
+                  ] | join(", ")),
+                  fields: {hint: $hint},
                   lists: {
                     sessions: [
-                      sort_by([(.attention | not), .state])[:12][]
-                      | (if .attention or .state == "waiting" then "attention"
-                         elif (.state // "running") == "running" then "running"
-                         else "idle" end) as $kind
+                      .[:12][]
+                      | ({blocked: "attention", error: "error", working: "running"}[.state] // "idle") as $kind
                       | {
-                          dot: ({attention: "🔴", running: "🟢", idle: "⚪"}[$kind]),
+                          dot: ({attention: "🟠", error: "🔴", running: "🟢", idle: "⚪"}[$kind]),
                           kind: $kind,
-                          project: (.project // "?" | str | trunc(14)),
-                          title: (.title | str | gsub("[\t\n]"; " ") | trunc(30)),
-                          age: age,
-                          ctx: ctx,
-                          mode: (.mode // "?" | str | trunc(8))
+                          where: (.where | trunc(30)),
+                          project: (.project | trunc(16)),
+                          doing: (.doing | trunc(44)),
+                          age: (.epoch | age),
+                          jump: ([$self, "--jump", .session, .window, .block] | map(@sh) | join(" "))
                         }
                     ]
                   },
                   styles: {
                     attention: {foreground: $orange},
+                    error: {foreground: $red},
                     running: {foreground: $green},
                     idle: {foreground: $grey}
                   }
                 }
                 + (if $flash then {style: {background: $red}} else {} end)
               end
-          ' <<<"$sessions" 2>/dev/null || hidden
+          ' <<<"$rows" 2>/dev/null || hidden
         '';
       };
 
@@ -1019,15 +1289,18 @@
             };
           }
           {
+            # Coding agents in Rex terminals; see pwrift-bar-agents.
             id = "agents";
             type = "script";
             position = "right";
             command = "${pwrift-bar-agents}/bin/pwrift-bar-agents";
             interval = 3;
             timeout = 5;
+            # Right-click: straight to the pane that most needs you.
+            actions.rightClick = "${pwrift-bar-agents}/bin/pwrift-bar-agents --jump-first";
             popup = {
-              # Refresh the rows each time the popup opens, as claude.lua did:
-              # any popup action reruns the widget's command.
+              # Refresh the rows each time the popup opens: any popup action
+              # reruns the widget's command.
               onOpen = "true";
               style = {
                 paddingHorizontal = 12;
@@ -1039,14 +1312,19 @@
                 children = let
                   columns = [
                     {
+                      field = "where";
+                      title = "SESSION › TAB";
+                      width = 200;
+                    }
+                    {
                       field = "project";
                       title = "PROJECT";
                       width = 120;
                     }
                     {
-                      field = "title";
-                      title = "TITLE";
-                      width = 240;
+                      field = "doing";
+                      title = "DOING";
+                      width = 280;
                     }
                     {
                       field = "age";
@@ -1054,20 +1332,20 @@
                       width = 52;
                       alignment = "trailing";
                     }
-                    {
-                      field = "ctx";
-                      title = "CTX";
-                      width = 44;
-                      alignment = "trailing";
-                    }
-                    {
-                      field = "mode";
-                      title = "MODE";
-                      width = 80;
-                    }
                   ];
                   aligned = column: lib.optionalAttrs (column ? alignment) {inherit (column) alignment;};
                 in [
+                  {
+                    # Set after Rex refused to switch sessions (Remote Control
+                    # off); gone once a jump gets through.
+                    type = "field";
+                    field = "hint";
+                    hideWhenEmpty = "hint";
+                    style = {
+                      foreground = palette.orange;
+                      fontSize = 11;
+                    };
+                  }
                   {
                     type = "row";
                     children =
@@ -1097,6 +1375,8 @@
                     source = "sessions";
                     row = {
                       type = "row";
+                      # The row's own `pwrift-bar-agents --jump ...` command.
+                      onClickField = "jump";
                       children =
                         [
                           {
@@ -1174,28 +1454,58 @@
               };
             };
           }
-          {
-            # The output volume, always with its percentage (volume.lua).
-            # Its own layout trades the hover slider for that; the details
-            # popup has the slider and the output devices.
+          (let
+            # The output device can't have its volume set in software (an
+            # HDMI or USB device without a volume control), or there's no
+            # output device: the audio provider's fields.volumeAvailable is
+            # then "false" (DataSources/AudioMonitor.swift at v0.23.0).
+            fixedVolume = {
+              field = "volumeAvailable";
+              equals = "false";
+            };
+          in {
+            # Only an icon, no percentage or device name.  The provider's own
+            # icon already shows the level (speaker, then 1 to 3 waves, a wave
+            # a third) and speaker.slash while muted; a speaker with an x
+            # stands in for the two waves it shows when the volume can't be
+            # set.  Fixed width, so the widgets beside it don't shift as the
+            # waves change.  Click for the details: the slider and the output
+            # devices.  A custom layout has no hover slider.
             id = "volume";
             type = "audio";
             position = "right";
             details = true;
             layout = {
               type = "row";
+              style.width = 22;
               children = [
                 {
                   type = "symbol";
                   source = "icon";
+                  hideWhen = fixedVolume;
                 }
                 {
-                  type = "field";
-                  field = "text";
+                  type = "row";
+                  showWhen = fixedVolume;
+                  style.spacing = 1;
+                  children = [
+                    {
+                      type = "symbol";
+                      name = "speaker";
+                    }
+                    {
+                      type = "symbol";
+                      name = "xmark";
+                      style = {
+                        fontSize = 8;
+                        fontWeight = "bold";
+                      };
+                    }
+                  ];
                 }
               ];
             };
-          }
+          })
           {
             # CPU only: icon and percentage, colored by cpu.lua's thresholds
             # (30/60/80%).  Rules match top-down, so the highest comes first.
@@ -1496,6 +1806,31 @@
       checks = {
         inherit rift-config stablebar-config;
         pwrift = pwriftpkg;
+        # How weatherLocation goes into the wttr.in URL.
+        weather-place = let
+          failures = lib.runTests {
+            testCityState = {
+              expr = wttrPlace "Portland,OR";
+              expected = "Portland,OR";
+            };
+            testSpaces = {
+              expr = wttrPlace "New York, NY";
+              expected = "New+York,+NY";
+            };
+            testReserved = {
+              expr = wttrPlace "A&B?c#d/e";
+              expected = "A%26B%3Fc%23d%2Fe";
+            };
+            # escapeURL leaves non-ASCII letters as they are; curl sends
+            # them as UTF-8.
+            testUnicode = {
+              expr = wttrPlace "Zürich";
+              expected = "Zürich";
+            };
+          };
+        in
+          pkgs.runCommand "weather-place-tests" {}
+          (lib.throwIf (failures != []) "wttrPlace: ${builtins.toJSON failures}" "touch $out");
       };
       devShells.default = pkgs.mkShell {
         buildInputs = [

@@ -30,9 +30,21 @@ The StableBar config is generated from `stablebarSettings` in `flake.nix`, which
 
 The colors come from `colors.lua` on `main`. The config sets no `theme`, so StableBar draws its fallback look (Classic's floating tiles) in that palette.
 
-- **Agent counter** (`pwrift-bar-agents`): a port of SketchyBar's `claude.lua`, built on `pai-fleet --json` from the login shell's `PATH`. It shows `🤖 N` for running sessions, adds ` ⚠W` when W are waiting on a prompt, and is orange while any wait, grey when only finished ones are left, and hidden when there are none (or when `pai-fleet` is missing or fails). When prompts start waiting it flashes red once. Click it for the session table, most-attention-first, at most 12 rows. StableBar also has a native `agents` widget. It isn't used here because its Connect button rewrites `~/.claude/settings.json` and other agents' configs, and the validator rejects it.
-- **Weather** (`pwrift-bar-weather`): current conditions from [wttr.in](https://wttr.in), which locates you by IP address, so no place is written in this repo. It refreshes every 30 minutes and hides when offline or when wttr.in returns anything it can't read. Units follow System Settings > General > Language & Region > Temperature. Click it for feels-like, humidity, wind, and the day's high and low. Your IP address goes to wttr.in every half hour.
-- **Volume, CPU, Wi-Fi, battery**: StableBar's own widgets. Volume and battery always show their percentage, and clicking volume, Wi-Fi, or battery opens StableBar's details. CPU turns yellow, orange, and red above 30, 60, and 80% (`cpu.lua`'s thresholds), and clicking it opens Activity Monitor.
+- **Agent counter** (`pwrift-bar-agents`): the coding agents running in Rex terminals. Rex keeps a status for each program in a terminal that reports one (working, waiting for you, done, failed), and gets it from Claude Code and other agents through its own hooks. The widget reads that status from Rex, so it needs no hooks or tracker of its own. Each Rex pane with an agent counts once, by its most urgent status. Agents are the programs listed in `rexAgentApps` in `flake.nix`, plus any program while it waits for you. The bar shows `🤖 W` for W agents working, followed by ` ⚠B` when B wait for you and ` ✗E` when E failed. Its color:
+
+  | Color  | Means                                         |
+  | ------ | --------------------------------------------- |
+  | Orange | At least one agent is waiting for you         |
+  | Red    | None waiting, but at least one failed         |
+  | Green  | At least one working, none waiting or failed  |
+  | Grey   | All done or idle                              |
+
+  The background flashes red for one refresh when an agent starts waiting and none was before. The counter is hidden when no Rex pane runs an agent, when `rex` isn't on the login shell's `PATH`, or when the Rex server isn't running (the widget never starts one). Click it for up to 12 panes, those waiting or failed first, then the longest quiet first: session › tab, project (the git work tree of the agent's directory), what it's doing (or what it's waiting for), and how long since it last reported. Click a row to jump to that pane, or right-click the counter to jump to the first row. A jump focuses the pane in its tab and the tab in its session, asks the Rex app to show that session, switches Rift to the workspace that has Rex's window, and brings Rex to the front.
+
+  Showing the session needs **Remote Control**, which is off by default in Rex's settings. With it off, a jump still focuses the pane and brings Rex to the front, but Rex keeps showing whichever session it had, and the popup says to turn Remote Control on until a jump gets through. StableBar's own `agents` widget is the alternative. It isn't used here because it works through agent hooks: its Connect button edits `~/.claude/settings.json` and other agents' configs, and the validator rejects it.
+- **Weather** (`pwrift-bar-weather`): current conditions from [wttr.in](https://wttr.in) for `weatherLocation` in `flake.nix` (a city with its state or country, an airport code, or a postal code), so wttr.in doesn't guess the place from your IP address. It refreshes every 30 minutes and hides when offline or when wttr.in returns anything it can't read. Units follow System Settings > General > Language & Region > Temperature. Click it for feels-like, humidity, wind, and the day's high and low.
+- **Volume**: only an icon, from StableBar's Sound widget data: a speaker with no to three waves for the level, crossed out while muted, and a speaker with an `x` when the output device's volume can't be set from the Mac (some HDMI and USB devices), or there's no output device. Click it for StableBar's details, with the volume slider and the output devices.
+- **CPU, Wi-Fi, battery**: StableBar's own widgets. Battery always shows its percentage, and clicking Wi-Fi or battery opens StableBar's details. CPU turns yellow, orange, and red above 30, 60, and 80% (`cpu.lua`'s thresholds), and clicking it opens Activity Monitor.
 
 The bar is 40 pt at the top edge, in place of the auto-hidden macOS menu bar, which StableBar leaves alone (`hideMenuBar` off). App menus are still at the top edge, where the macOS menu bar slides down. Rift's gaps keep windows clear of the bar, so StableBar's own window clearance (`keepWindowsClear`) is off. The two would fight.
 
@@ -183,8 +195,9 @@ AeroSpace and SketchyBar are only on `main` now.
 - [ ] `nix run .#pwrift` (or the agent at login) starts Rift with no permissions alert; borders are drawn; StableBar comes up without its setup screen and without an update tile
 - [ ] Location prompt for StableBar answered; Wi-Fi shows the network name (or just the signal, if denied)
 - [ ] Bar: workspaces with app icons and the front app's name on the left; agents, weather, volume, CPU, Wi-Fi, battery, date and time on the right
-- [ ] Agent counter appears with a Claude session running, turns orange and flashes when one waits on a prompt, and its popup lists the sessions
-- [ ] Weather shows a temperature in the right unit and hides with the network off
+- [ ] Agent counter appears with a Claude session running in Rex, turns orange and flashes when one waits on a prompt, and its popup lists the panes; clicking a row lands in that pane (with Remote Control on), and right-click jumps to the first
+- [ ] Volume shows only a speaker icon: waves follow the level, crossed out when muted, an `x` on a device without software volume
+- [ ] Weather shows the temperature for `weatherLocation` in the right unit and hides with the network off
 - [ ] With the agent: `~/Library/Logs/pwrift/pwrift.log` shows one start per login, not a restart loop, and quitting Rift gets it restarted
 - [ ] Alt+letter / Alt+digit switches; Alt+Shift+letter moves the window and follows; Alt+Tab goes back and forth
 - [ ] Clicking a workspace in the bar switches to it

@@ -1,8 +1,8 @@
-# Rift trial config: a port of aerospace.toml to Rift 0.9.4 (see README "Rift (trial)").
+# Rift config: a port of the AeroSpace setup on branch main (aerospace.toml there) to Rift 0.9.4.
 # Docs: https://rift.software/reference/configuration/
 #
-# Like aerospace.toml this is a template: flake.nix swaps the ALLCAPS placeholders for store
-# paths and writes the result to share/rift.toml.  The build validates the result against the
+# This is a template: flake.nix swaps the ALLCAPS placeholders for store paths and writes the
+# result to share/rift.toml.  The build validates the result against the
 # rift-docs JSON schema plus the checks Rift itself runs at startup, because Rift refuses to
 # start on a bad config (and under launchd's KeepAlive that's a crash loop).
 #
@@ -11,7 +11,8 @@
 #
 # Things AeroSpace had that have no Rift setting:
 # - after-login-command / start-at-login: launchd starts pwrift instead (README has the snippet).
-# - exec-on-workspace-change: the bar subscribes to Rift's events directly over Mach IPC.
+# - exec-on-workspace-change: StableBar's Rift source subscribes to Rift's events itself
+#   (rift-cli subscribe), so nothing here has to poke the bar.
 # - experimental-native-tabs: Rift always handles native macOS tabs; there's no flag.
 # - enable-normalization-*: Rift's traditional layout is i3-style and has no normalization knobs.
 # - default-root-container-orientation = 'auto': Rift always starts a workspace horizontal; a
@@ -44,17 +45,20 @@ auto_switch_workspace_on_activation = true
 # path, so a rebuild produces a *new* file and pwrift has to be restarted to pick it up.
 hot_reload = true
 
-# AeroSpace's after-startup-command, minus the aerospace_started trigger (the bar talks to Rift
-# directly and resyncs on its own when Rift shows up).
+# AeroSpace's after-startup-command.  Rift runs these once per start, after its IPC is up, so the
+# bar's Rift source connects to this Rift on its first try.
 # JankyBorders has a built-in detection of already running process, so it won't be run twice.
 # AeroSpace: Rift waits on and captures the output of everything it runs, so a long-lived
 # process launched straight from here would pin a thread and its pipes forever.  pwrift-detach is
 # this config's exec-and-forget: it backgrounds the command with stdio pointed at
 # ~/Library/Logs/pwrift/<program>.log and returns immediately.
+# pwrift-bar starts StableBar through LaunchServices (`open`), which returns at once and makes
+# StableBar its own responsible process for permissions, so it needs no detaching.  It does
+# nothing when a StableBar is already running.
 # Entries are split on whitespace (quotes group), with no shell involved.
 run_on_start = [
   "PWRIFTDETACHBIN BORDERSBIN active_color=0xffe1e3e4 inactive_color=0xff494d64 width=5.0",
-  "PWRIFTDETACHBIN SKETCHYBARBIN -c NIXPATHTOSKETCHYCONFIG",
+  "PWRIFTBARBIN",
 ]
 
 # See: https://rift.software/layouts/traditional/
@@ -74,22 +78,22 @@ stack_offset = 100
 # rift-displays.nix (run pwrift-displays to fill it in), so until the UUIDs are pinned every
 # display gets the defaults below:
 # - built-in: 6 everywhere (inner and outer)
-# - RODE_RCV: outer 0 on every side, inner unchanged.  SketchyBar draws no bar there
+# - RODE_RCV: outer 0 on every side, inner unchanged.  StableBar keeps its bar hidden there
 #   (riftNoBarDisplays in flake.nix), so windows can use the whole display.
 #
-# AeroSpace: outer.top isn't measured from the top of the display.  Rift first takes the menu
-# bar's space off every display (src/sys/screen.rs menu_bar_inset): the menu bar height + 1 when
-# it believes the menu bar is showing, or only the notch when it's auto-hidden.  On this machine
-# it believes the menu bar is showing even though it auto-hides (SLSGetMenuBarAutohideEnabled
-# reports 0 while `defaults read NSGlobalDomain _HIHideMenuBar` is 1), so each external display
-# loses 31 pt before the gap.  AeroSpace's top = 46 was the 40 pt bar plus 6, so 15 + 31 = 46.
-# This depends on that detection: if Rift ever sees the auto-hide (a Rift or macOS update), the
-# 31 pt goes away, windows slide up under the bar, and top needs to go back to 46.  The built-in
-# display's override follows the same arithmetic: Rift reserves 40 pt there, + 6 = 46.  On
-# RODE_RCV the 31 pt strip stays empty even with top = 0; Rift rejects negative gaps, so it can't
-# be cancelled out.
+# AeroSpace: outer.top isn't always measured from the top of the display.  Rift first takes the
+# menu bar's space off every display (src/sys/screen.rs menu_bar_inset): the menu bar height + 1
+# when it believes the menu bar is showing, or only the notch when it's auto-hidden.  These
+# values assume Rift sees the auto-hide (System Settings > Menu Bar > "Automatically hide and
+# show the menu bar" = Always), so external displays lose nothing and top = 46 is the 40 pt bar
+# plus 6, as in AeroSpace.  The built-in display's override (top = 6) sits below the notch.
+# Rift reads the setting through SLSGetMenuBarAutohideEnabled, which on macOS 27 can disagree
+# with `defaults read NSGlobalDomain _HIHideMenuBar`: here it reported the menu bar as showing
+# until the System Settings option was switched away and back and Rift restarted.  While it
+# disagrees, Rift reserves 31 pt on each external display (77 pt total, a 37 pt dead strip under
+# the bar, and a 31 pt empty strip on RODE_RCV); fix it the same way rather than lowering top.
 [settings.layout.gaps.outer]
-top = 15
+top = 46
 left = 10
 bottom = 10
 right = 10
@@ -100,7 +104,7 @@ vertical = 10
 
 # @RIFT_PER_DISPLAY_GAPS@
 
-# SketchyBar is the workspace UI, so keep Rift's own menu bar item off.
+# StableBar is the workspace UI, so keep Rift's own menu bar item off.
 [settings.ui.menu_bar]
 enabled = false
 
@@ -498,16 +502,9 @@ workspace = "V"
 
 # move-workspace-to-monitor is crappy -- can only specify next/prev and not specific monitors
 # we'll just use z/c to mean prev/next.  Rift's version is directional (left/right) and the
-# workspace remembers its new display.  The bar hears about the move from Rift; the explicit
-# refresh is belt and braces, like the manual trigger the AeroSpace config needed.
-"Alt + Ctrl + Z" = [
-  { move_workspace_to_display = { selector = "left", wrap_around = true } },
-  { exec = ["SKETCHYBARBIN", "--trigger", "rift_refresh"] },
-]
-"Alt + Ctrl + C" = [
-  { move_workspace_to_display = { selector = "right", wrap_around = true } },
-  { exec = ["SKETCHYBARBIN", "--trigger", "rift_refresh"] },
-]
+# workspace remembers its new display.  The bar hears about the move from Rift's events.
+"Alt + Ctrl + Z" = { move_workspace_to_display = { selector = "left", wrap_around = true } }
+"Alt + Ctrl + C" = { move_workspace_to_display = { selector = "right", wrap_around = true } }
 
 # full reset.  Rift has no flatten-workspace-tree; balance (equalize window sizes) is the closest
 # reset it offers.
@@ -571,10 +568,7 @@ workspace = "V"
 # AeroSpace's workspace-back-and-forth
 "Alt + Tab" = "switch_to_last_workspace"
 # AeroSpace's 'move-workspace-to-monitor --wrap-around next'
-"Alt + Shift + Tab" = [
-  { move_workspace_to_display = { selector = "right", wrap_around = true } },
-  { exec = ["SKETCHYBARBIN", "--trigger", "rift_refresh"] },
-]
+"Alt + Shift + Tab" = { move_workspace_to_display = { selector = "right", wrap_around = true } }
 
 # See: https://rift.software/reference/configuration/binding-modes/
 # AeroSpace's 'main' mode is Rift's implicit "default" mode, which is what [keys] defines.
@@ -584,15 +578,14 @@ workspace = "V"
 # 'service' binding mode declaration.
 [binding_modes.service]
 "Escape" = ["reload_config", { binding_mode = "default" }]
-# reset layout and restart sketchy etc.  Same caveats as AeroSpace: sketchybar -c is a no-op if
-# the bar is already running (it holds a lock file), and re-running borders retunes the running
-# instance, here to width 3.0 (startup uses 5.0, same as aerospace.toml).
+# reset layout and bring back the bar etc.  pwrift-bar is a no-op while StableBar runs, so this
+# only starts it when it's gone (quit from its menu, say).  Re-running borders retunes the running
+# instance, here to width 3.0 (startup uses 5.0, same as AeroSpace's config).
 "R" = [
   "balance",
   "reload_config",
   { exec = ["PWRIFTDETACHBIN", "BORDERSBIN", "active_color=0xffe1e3e4", "inactive_color=0xff494d64", "width=3.0"] },
-  { exec = ["PWRIFTDETACHBIN", "SKETCHYBARBIN", "-c", "NIXPATHTOSKETCHYCONFIG"] },
-  { exec = ["SKETCHYBARBIN", "--trigger", "rift_refresh"] },
+  { exec = ["PWRIFTBARBIN"] },
   { binding_mode = "default" },
 ]
 

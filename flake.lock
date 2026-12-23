@@ -34,22 +34,6 @@
         "type": "github"
       }
     },
-    "promise-lua": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1603853302,
-        "narHash": "sha256-LNNLTAAEPIalRSjC6z8QTkhnmwpFAHSlwxuFxb9r2OE=",
-        "owner": "pyericz",
-        "repo": "promise-lua",
-        "rev": "20d2ab1bb6aa398fe06ba597c943077a72c22451",
-        "type": "github"
-      },
-      "original": {
-        "owner": "pyericz",
-        "repo": "promise-lua",
-        "type": "github"
-      }
-    },
     "rift-docs": {
       "flake": false,
       "locked": {
@@ -66,63 +50,11 @@
         "type": "github"
       }
     },
-    "rift-lua": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1788723545,
-        "narHash": "sha256-QFO3ed2zlmwSVfdvXxnxn80CNWiclOXW6V8OzgmogF4=",
-        "owner": "acsandmann",
-        "repo": "rift.lua",
-        "rev": "c5c087daf5da63e9b29e6c448ccabe364b7e13af",
-        "type": "github"
-      },
-      "original": {
-        "owner": "acsandmann",
-        "repo": "rift.lua",
-        "type": "github"
-      }
-    },
     "root": {
       "inputs": {
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs",
-        "promise-lua": "promise-lua",
-        "rift-docs": "rift-docs",
-        "rift-lua": "rift-lua",
-        "sbarlua": "sbarlua",
-        "sketchybar": "sketchybar"
-      }
-    },
-    "sbarlua": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1772774660,
-        "narHash": "sha256-lhLTrdufA3ALJ2S5HLdgNOr5seWIWEHkVhZNPObzbvI=",
-        "owner": "FelixKratz",
-        "repo": "SbarLua",
-        "rev": "dba9cc421b868c918d5c23c408544a28aadf2f2f",
-        "type": "github"
-      },
-      "original": {
-        "owner": "FelixKratz",
-        "repo": "SbarLua",
-        "type": "github"
-      }
-    },
-    "sketchybar": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797349699,
-        "narHash": "sha256-rExD6K8mzUc7UED3yKJhnnbMC85bg4BpWZUnqLlkm04=",
-        "owner": "FelixKratz",
-        "repo": "SketchyBar",
-        "rev": "6b11356e646cdf719acd7391cf50956b059f7f89",
-        "type": "github"
-      },
-      "original": {
-        "owner": "FelixKratz",
-        "repo": "SketchyBar",
-        "type": "github"
+        "rift-docs": "rift-docs"
       }
     },
     "systems": {

@@ -287,11 +287,29 @@
 
       # Display name -> UUID pins, null until filled in with pwrift-displays.
       riftDisplays = import ./rift-displays.nix;
+      checkUuid = name: uuid:
+        lib.throwIfNot (builtins.match "[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}" uuid != null)
+        "rift-displays.nix: \"${name}\" = \"${uuid}\" is not an uppercase display UUID; copy it from pwrift-displays"
+        uuid;
+
+      # Displays SketchyBar draws no bar on (Rift trial only), by name like
+      # rift-displays.nix.  bar.lua gets their UUIDs; a name with no UUID
+      # pinned there keeps its bar, and pwrift-displays says so.  Give each
+      # one zero outer gaps in riftDisplayGaps too: there's no bar to clear.
+      riftNoBarDisplays = ["RODE_RCV"];
+      riftNoBarDisplayUuids = lib.concatMap (name: let
+        uuid = riftDisplays.${name} or null;
+      in
+        lib.optional (uuid != null) (checkUuid name uuid))
+      riftNoBarDisplays;
 
       # aerospace.toml's per-monitor gaps, keyed by display name like
       # rift-displays.nix.  Rift replaces a display's whole outer/inner table
       # (omitted sides become 0), so every side is spelled out; leaving inner
-      # out keeps the global inner gaps.
+      # out keeps the global inner gaps.  Rift insets every display's top by
+      # its menu-bar reservation before applying these (see rift.toml's gap
+      # notes), so outer.top is the gap below that strip, not below the
+      # display edge.
       riftDisplayGaps = {
         "Built-in Retina Display" = {
           outer = {
@@ -305,22 +323,21 @@
             vertical = 6;
           };
         };
+        # The teleprompter: no bar there (riftNoBarDisplays), so windows go
+        # edge to edge.  Rift still keeps its ~31 pt menu-bar strip free at
+        # the top, and gaps can't be negative, so that strip stays empty.
         "RODE_RCV" = {
           outer = {
-            top = 10;
-            left = 10;
-            bottom = 10;
-            right = 10;
+            top = 0;
+            left = 0;
+            bottom = 0;
+            right = 0;
           };
         };
       };
 
       riftPerDisplayGaps = let
         pinned = lib.filterAttrs (name: uuid: uuid != null && riftDisplayGaps ? ${name}) riftDisplays;
-        checkUuid = name: uuid:
-          lib.throwIfNot (builtins.match "[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}" uuid != null)
-          "rift-displays.nix: \"${name}\" = \"${uuid}\" is not an uppercase display UUID; copy it from pwrift-displays"
-          uuid;
         inlineTable = attrs: "{ ${lib.concatStringsSep ", " (lib.mapAttrsToList (k: v: "${k} = ${toString v}") attrs)} }";
         table = name: uuid: let
           gaps = riftDisplayGaps.${name};
@@ -359,6 +376,8 @@
         -- rift.toml's workspace_names, so the bar's item order is stable even
         -- before Rift answers.
         rift_workspace_names = { ${lib.concatMapStringsSep ", " builtins.toJSON riftWorkspaceNames} }
+        -- flake.nix riftNoBarDisplays as UUIDs: bar.lua draws no bar there.
+        no_bar_display_uuids = { ${lib.concatMapStringsSep ", " builtins.toJSON riftNoBarDisplayUuids} }
 
         require("sbar-config-libs/init")
       '';
@@ -417,6 +436,86 @@
         '';
       };
 
+      # AeroSpace's join-with.  Rift's join_window puts the pair in a container
+      # of the join direction's own orientation (h[1, 2, 3] + join right on 2
+      # -> h[1, h[2, 3]]); AeroSpace's is perpendicular (-> h[1, v[2, 3]]).  So
+      # join, then toggle_orientation, but only when the join just created the
+      # container the toggle would flip.  A blind [join, toggle] key sequence
+      # flips the wrong thing whenever the join doesn't make a fresh pair: at
+      # an edge it's a no-op and the toggle rotates the surrounding container
+      # (or the whole workspace); when it absorbs the target into an existing
+      # container, the selection is left on that container and the toggle
+      # rotates its parent; and stack joins have nothing to rotate.
+      #
+      # Toggles only if, after the join, the selected node is a window whose
+      # parent is a non-root container with the direction's orientation and a
+      # node_id that wasn't in the tree before the join.  Rift mints a new
+      # node for every container a traditional join creates, and the
+      # absorb/stack/no-op paths create none, so that pins it to exactly the
+      # container the join made.  It also requires the same traditional-mode
+      # workspace in both snapshots, since the toggle acts on whatever
+      # workspace is current when it runs.
+      #
+      # Ordering: Rift answers each IPC request on its reactor thread after
+      # applying it (ipc.rs handle_message -> handle_ipc_command ->
+      # layout_engine.handle_command), so the join is in the tree before
+      # rift-cli returns, and the next query sees it.  No retry needed.
+      pwrift-join = pkgs.writeShellApplication {
+        name = "pwrift-join";
+        runtimeInputs = [pkgs.jq];
+        text = ''
+          case "''${1:-}" in
+            left | right) orientation=horizontal ;;
+            up | down) orientation=vertical ;;
+            *)
+              echo "usage: pwrift-join left|right|up|down" >&2
+              exit 2
+              ;;
+          esac
+          direction=$1
+          rift_cli=${pkgs.rift}/bin/rift-cli
+
+          # No snapshot (Rift busy, no managed space): still join, never toggle.
+          before=$("$rift_cli" query layout 2>/dev/null) || before=""
+
+          # A floating window has nothing to join (AeroSpace refuses too), but
+          # Rift's join_window would act on the tiled selection behind it.
+          if [ -n "$before" ] &&
+            jq -e '.focused_window as $f | $f != null and any(.floating_windows[]; . == $f)' \
+              <<<"$before" >/dev/null; then
+            exit 0
+          fi
+
+          # A failure exits here with rift-cli's message, which Rift logs.
+          "$rift_cli" execute layout join-window "$direction" >/dev/null
+
+          if [ -z "$before" ]; then
+            exit 0
+          fi
+          after=$("$rift_cli" query layout 2>/dev/null) || exit 0
+
+          if printf '%s\n%s\n' "$before" "$after" | jq -se --arg kind "$orientation" '
+            def nodes: .container_tree | recurse(.children[]?);
+            .[0] as $before
+            | [$before | nodes | .node_id] as $old
+            | .[1]
+            | .container_tree.node_id as $root
+            | [nodes | select(any(.children[]?; .is_selected))] as $parents
+            | .mode == "traditional"
+              and .space_id == $before.space_id
+              and .workspace_id == $before.workspace_id
+              and ($parents | length) == 1
+              and ($parents[0]
+                | .node_id != $root
+                  and .layout_kind == $kind
+                  and (.node_id as $id | all($old[]; . != $id))
+                  and any(.children[]; .is_selected and .node_type == "window"))
+          ' >/dev/null; then
+            "$rift_cli" execute layout toggle-orientation >/dev/null
+          fi
+        '';
+      };
+
       # Prints what rift-displays.nix needs, and flags rift.toml display names
       # that don't match anything attached (Rift matches names exactly).
       pwrift-displays = pkgs.writeShellApplication {
@@ -425,6 +524,10 @@
         text = ''
           gap_displays=(${lib.escapeShellArgs (builtins.attrNames riftDisplayGaps)})
           rule_displays=(${lib.escapeShellArgs riftRuleDisplayNames})
+          # riftNoBarDisplays and, index for index, the UUID rift-displays.nix
+          # pins for each ("" if none).
+          no_bar_names=(${lib.escapeShellArgs riftNoBarDisplays})
+          no_bar_uuids=(${lib.escapeShellArgs (map (name: toString (riftDisplays.${name} or null)) riftNoBarDisplays)})
 
           displays=$(${pkgs.rift}/bin/rift-cli query displays)
           # Rift's display index order (focus_display / move_window_to_display).
@@ -463,6 +566,20 @@
               echo "gaps: \"$name\" is attached and has per-display gaps in flake.nix (riftDisplayGaps)."
             else
               echo "gaps: riftDisplayGaps has \"$name\", but nothing attached has that name (fine if it's unplugged)."
+            fi
+          done
+          for i in "''${!no_bar_names[@]}"; do
+            name=''${no_bar_names[$i]}
+            pinned=''${no_bar_uuids[$i]}
+            current=$(jq -r --arg name "$name" 'first(.[] | select(.name == $name) | .uuid) // empty' <<<"$sorted")
+            if [ -z "$pinned" ]; then
+              echo "bar: riftNoBarDisplays has \"$name\", but rift-displays.nix pins no UUID for it, so SketchyBar still draws a bar there."
+            elif [ -z "$current" ]; then
+              echo "bar: riftNoBarDisplays has \"$name\", but nothing attached has that name (fine if it's unplugged)."
+            elif [ "$current" != "$pinned" ]; then
+              echo "bar: \"$name\" is attached as $current, but rift-displays.nix pins $pinned, so SketchyBar still draws a bar there; paste the block above."
+            else
+              echo "bar: \"$name\" is attached and gets no SketchyBar bar (riftNoBarDisplays in flake.nix)."
             fi
           done
           for name in "''${rule_displays[@]}"; do
@@ -531,8 +648,8 @@
         destination = "/share/rift.toml";
         text =
           builtins.replaceStrings
-          ["# @RIFT_PER_DISPLAY_GAPS@" "PWRIFTDETACHBIN" "PWRIFTCYCLEBIN" "NIXPATHTOSKETCHYCONFIG" "SKETCHYBARBIN" "BORDERSBIN"]
-          [riftPerDisplayGaps "${pwrift-detach}/bin/pwrift-detach" "${pwrift-workspace-cycle}/bin/pwrift-workspace-cycle" "${sketchybar-config-rift}/bin/sketchybarrc-rift" "${pkgs.sketchybar}/bin/sketchybar" "${pkgs.jankyborders}/bin/borders"]
+          ["# @RIFT_PER_DISPLAY_GAPS@" "PWRIFTDETACHBIN" "PWRIFTCYCLEBIN" "PWRIFTJOINBIN" "NIXPATHTOSKETCHYCONFIG" "SKETCHYBARBIN" "BORDERSBIN"]
+          [riftPerDisplayGaps "${pwrift-detach}/bin/pwrift-detach" "${pwrift-workspace-cycle}/bin/pwrift-workspace-cycle" "${pwrift-join}/bin/pwrift-join" "${sketchybar-config-rift}/bin/sketchybarrc-rift" "${pkgs.sketchybar}/bin/sketchybar" "${pkgs.jankyborders}/bin/borders"]
           (lib.readFile ./rift.toml);
         derivationArgs.nativeBuildInputs = [(pkgs.python3.withPackages (ps: [ps.jsonschema]))];
         checkPhase = ''
@@ -726,6 +843,7 @@
           pwrift-stop
           pwrift-detach
           pwrift-workspace-cycle
+          pwrift-join
           pwrift-displays
           sketchybar-config-rift
           rift-config
@@ -766,6 +884,7 @@
           pwrift-stop
           pwrift-detach
           pwrift-workspace-cycle
+          pwrift-join
           pwrift-displays
         ];
       };

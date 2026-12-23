@@ -74,9 +74,22 @@ stack_offset = 100
 # rift-displays.nix (run pwrift-displays to fill it in), so until the UUIDs are pinned every
 # display gets the defaults below:
 # - built-in: 6 everywhere (inner and outer)
-# - RODE_RCV: outer top 10, other sides 10, inner unchanged
+# - RODE_RCV: outer 0 on every side, inner unchanged.  SketchyBar draws no bar there
+#   (riftNoBarDisplays in flake.nix), so windows can use the whole display.
+#
+# AeroSpace: outer.top isn't measured from the top of the display.  Rift first takes the menu
+# bar's space off every display (src/sys/screen.rs menu_bar_inset): the menu bar height + 1 when
+# it believes the menu bar is showing, or only the notch when it's auto-hidden.  On this machine
+# it believes the menu bar is showing even though it auto-hides (SLSGetMenuBarAutohideEnabled
+# reports 0 while `defaults read NSGlobalDomain _HIHideMenuBar` is 1), so each external display
+# loses 31 pt before the gap.  AeroSpace's top = 46 was the 40 pt bar plus 6, so 15 + 31 = 46.
+# This depends on that detection: if Rift ever sees the auto-hide (a Rift or macOS update), the
+# 31 pt goes away, windows slide up under the bar, and top needs to go back to 46.  The built-in
+# display's override follows the same arithmetic: Rift reserves 40 pt there, + 6 = 46.  On
+# RODE_RCV the 31 pt strip stays empty even with top = 0; Rift rejects negative gaps, so it can't
+# be cancelled out.
 [settings.layout.gaps.outer]
-top = 46
+top = 15
 left = 10
 bottom = 10
 right = 10
@@ -445,14 +458,18 @@ workspace = "V"
 
 # AeroSpace: join-with put the pair in a container *perpendicular* to its parent
 # (h_tiles[1, 2, 3] + join-with right on 2 -> h_tiles[1, v_tiles[2, 3]]).  Rift's join_window
-# gives the new container the join direction's own orientation (-> h[1, h[2, 3]]), so follow it
-# with Alt+Slash, which flips the focused window's container, to get the stacked pair.  Not
-# chained into one key on purpose: with no neighbor in that direction the join does nothing, but
-# toggle_orientation would still flip the surrounding container.
-"Alt + Ctrl + H" = { join_window = "left" }
-"Alt + Ctrl + J" = { join_window = "down" }
-"Alt + Ctrl + K" = { join_window = "up" }
-"Alt + Ctrl + L" = { join_window = "right" }
+# gives the new container the join direction's own orientation (-> h[1, h[2, 3]]).  pwrift-join
+# runs join_window and then flips the new container (Alt+Slash's toggle_orientation), so these
+# keys end up where AeroSpace did.  It only flips a container the join just created: a plain
+# ["join_window", "toggle_orientation"] sequence can't check, and would rotate the surrounding
+# container (or the whole workspace) when there's no neighbor to join, or when the join merges
+# into an existing container or a stack instead of making a new pair.  Those cases now get the
+# plain join and nothing else, and a floating window gets nothing at all.  It goes through
+# rift-cli, so it's a little slower than a built-in command.
+"Alt + Ctrl + H" = { exec = ["PWRIFTJOINBIN", "left"] }
+"Alt + Ctrl + J" = { exec = ["PWRIFTJOINBIN", "down"] }
+"Alt + Ctrl + K" = { exec = ["PWRIFTJOINBIN", "up"] }
+"Alt + Ctrl + L" = { exec = ["PWRIFTJOINBIN", "right"] }
 
 # next/prev occupied space on current monitor.  AeroSpace piped list-workspaces into 'workspace
 # next'; Rift has no "only these workspaces" filter, so pwrift-workspace-cycle asks rift-cli for

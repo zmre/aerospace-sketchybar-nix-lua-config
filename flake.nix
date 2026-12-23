@@ -371,6 +371,34 @@
       # workspace in both snapshots, since the toggle acts on whatever
       # workspace is current when it runs.
       #
+      # Then it sizes the new pair the way AeroSpace did, as one window in the
+      # target's old slot.  Rift instead gives the new container both
+      # windows' combined share (size1 + size2, traditional.rs
+      # find_or_create_common_parent_internal).  With P the new container and
+      # R its parent:
+      # - R holds P and one other node S.  P gets target / (target + S) of R
+      #   along R's axis, measured in the snapshot from before the join, so
+      #   P and S split the joining window's space in that same ratio.
+      #   terminal | Finder | Finder in thirds, join the Finders, gives 50/50.
+      # - R holds 3 or more: `layout balance`, which evens out every split in
+      #   the workspace (tiles.rs rebalance sets every weight to 1).
+      # - Skipped when P ends up parallel to R (a "down" join in a row picks
+      #   the next window anyway, find_direct_sibling_target), since the pair
+      #   is then two slots of R already.
+      # The amount for `window resize-by`: Rift moves amount * total(R) /
+      # rate weight from S to P, where rate is the product of each ancestor's
+      # share along that axis (tiles.rs resize_internal), so P's fraction of
+      # R changes by amount / rate, and amount = (want - have) * rate.
+      # resize-by is horizontal only (engine.rs ResizeWindowBy), so a vertical
+      # R gets round(amount / 0.05) resize-grow/shrink steps instead, which
+      # land within 2.5% of the display height.  Rift resizes the first pair
+      # it finds walking up from the window, trying right/down before
+      # left/up (tiles.rs resize_selection, resize_pair), so the script works
+      # that out first and leaves the size alone if it wouldn't be P and S.
+      # After a horizontal resize it checks the drawn frames once and
+      # corrects once at most.  A failed resize or balance keeps the join and
+      # the toggle, leaves a note, and exits 0.
+      #
       # Ordering: Rift answers each IPC request on its reactor thread after
       # applying it (ipc.rs handle_message -> handle_ipc_command ->
       # layout_engine.handle_command), so the join is in the tree before
@@ -409,7 +437,7 @@
           fi
           after=$("$rift_cli" query layout 2>/dev/null) || exit 0
 
-          if printf '%s\n%s\n' "$before" "$after" | jq -se --arg kind "$orientation" '
+          if ! printf '%s\n%s\n' "$before" "$after" | jq -se --arg kind "$orientation" '
             def nodes: .container_tree | recurse(.children[]?);
             .[0] as $before
             | [$before | nodes | .node_id] as $old
@@ -426,8 +454,130 @@
                   and (.node_id as $id | all($old[]; . != $id))
                   and any(.children[]; .is_selected and .node_type == "window"))
           ' >/dev/null; then
-            "$rift_cli" execute layout toggle-orientation >/dev/null
+            exit 0
           fi
+          "$rift_cli" execute layout toggle-orientation >/dev/null
+
+          # Sizing.  Nothing from here on may undo or fail the join.
+          note() {
+            echo "pwrift-join: $*" >&2
+            # Rift throws away an exec's stderr when it exits 0, so also log
+            # next to Rift's own logs (pwrift exports PWRIFT_LOG_DIR).
+            if [ -n "''${PWRIFT_LOG_DIR:-}" ] && [ -d "$PWRIFT_LOG_DIR" ]; then
+              printf '%(%Y-%m-%dT%H:%M:%S%z)T pwrift-join: %s\n' -1 "$*" >>"$PWRIFT_LOG_DIR/pwrift-join.log" || true
+            fi
+          }
+          run() {
+            local err
+            if ! err=$("$rift_cli" execute "$@" 2>&1 >/dev/null); then
+              note "$* failed, so the joined pair keeps the size Rift gave it: ''${err//$'\n'/ }"
+              return 1
+            fi
+          }
+
+          # [snapshot before the join, current snapshot] -> "none", "balance",
+          # "resize AMOUNT", "steps N" (vertical, signed), or "skip MESSAGE".
+          # measure=weight plans the resize from Rift's own weights (exact);
+          # measure=frame checks what got drawn, for the one correction.
+          # The $ names are jq variables, not shell ones.
+          # shellcheck disable=SC2016
+          plan='
+            def orient: if . == "horizontal" or . == "horizontal_stack" then "horizontal"
+              elif . == "vertical" or . == "vertical_stack" then "vertical" else null end;
+            def group: . == "horizontal_stack" or . == "vertical_stack";
+            def share: (.weight // 0) | if . < 0 then 0 else . end;
+            def extent($axis): if $axis == "horizontal" then .frame.size.width else .frame.size.height end;
+            def mag: if . < 0 then -. else . end;
+            # Nodes from the root down to the selected window.
+            def chain: if .is_selected and .node_type == "window" then [.]
+              else . as $n | .children[] | chain | [$n] + . end;
+            # tiles.rs resize_pair: walking up from the window, the first node
+            # with a neighbour on that side ($step 1 = right/down, -1 = left/up)
+            # in a parent along $axis that is not a stack.
+            def pair($c; $axis; $step):
+              first(range($c | length - 1; 0; -1) as $i
+                | $c[$i - 1] as $up
+                | select(($up.layout_kind | group | not) and ($up.layout_kind | orient) == $axis)
+                | ($up.children | map(.node_id) | index($c[$i].node_id) + $step) as $j
+                | select($j >= 0 and $j < ($up.children | length))
+                | [$c[$i].node_id, $up.children[$j].node_id]);
+            .[0] as $before
+            | ([$before.container_tree | recurse(.children[]?) | {key: (.node_id | tostring), value: .}]
+               | from_entries) as $was
+            | .[1]
+            | ([.container_tree | chain] | first) as $c
+            | if $c == null or ($c | length) < 3 then "none" else
+              ($c | length) as $len
+              | $c[$len - 1] as $w | $c[$len - 2] as $p | $c[$len - 3] as $r
+              | ($r.layout_kind | orient) as $axis
+              | ($r.children | length) as $n
+              | if $was[$p.node_id | tostring] != null or ($r.layout_kind | group)
+                  or ($p.layout_kind | orient) == $axis or ($p.children | length) != 2 or $n < 2
+                then "none"
+                elif $n > 2 then "balance"
+                else
+                  ($r.children | map(select(.node_id != $p.node_id)) | first) as $s
+                  | ($p.children | map(select(.node_id != $w.node_id)) | first) as $t
+                  | $was[$s.node_id | tostring] as $s0
+                  | $was[$t.node_id | tostring] as $t0
+                  | ($t0 | extent($axis)) as $et | ($s0 | extent($axis)) as $es
+                  | ($p | extent($axis)) as $ep | ($s | extent($axis)) as $esn
+                  | if $s0 == null or $t0 == null or $et + $es <= 0 or $ep + $esn <= 0 then
+                      "skip no sizes from before the join, so the joined pair keeps the size Rift gave it"
+                    else
+                      ($et / ($et + $es)) as $want
+                      | (if $measure == "frame" then $ep / ($ep + $esn)
+                         else ($p | share) / (($p | share) + ($s | share)) end) as $have
+                      | ([range($len - 3; 0; -1) as $i
+                          | $c[$i - 1] as $up
+                          | ([$up.children[] | share] | add) as $total
+                          | if ($up.layout_kind | group | not) and ($up.layout_kind | orient) == $axis
+                              and $total > 0
+                            then ($c[$i] | share) / $total else 1 end]
+                         | reduce .[] as $f (1; . * $f)) as $rate
+                      | (($want - $have) * $rate) as $amount
+                      | if (($want - $have) * ($ep + $esn) | mag) <= 2 then "none"
+                        elif (first(pair($c; $axis; 1), pair($c; $axis; -1)) // null)
+                          != [$p.node_id, $s.node_id]
+                        then "skip Rift would resize a different pair here, so the joined pair keeps the size Rift gave it"
+                        elif $axis == "horizontal" then "resize \($amount)"
+                        else ($amount / 0.05 | round) as $k
+                          | if $k == 0 then "none" else "steps \($k)" end
+                        end
+                    end
+                end
+              end
+          '
+
+          mid=$("$rift_cli" query layout 2>/dev/null) || exit 0
+          step=$(printf '%s\n%s\n' "$before" "$mid" | jq -sr --arg measure weight "$plan") || step=none
+          case "$step" in
+            balance)
+              run layout balance || true
+              ;;
+            "resize "*)
+              run window resize-by --amount="''${step#resize }" || exit 0
+              post=$("$rift_cli" query layout 2>/dev/null) || exit 0
+              fix=$(printf '%s\n%s\n' "$before" "$post" | jq -sr --arg measure frame "$plan") || fix=none
+              case "$fix" in
+                "resize "*) run window resize-by --amount="''${fix#resize }" || true ;;
+              esac
+              ;;
+            "steps "*)
+              count=''${step#steps }
+              verb=resize-grow
+              if [ "$count" -lt 0 ]; then
+                verb=resize-shrink
+                count=$((-count))
+              fi
+              for ((i = 0; i < count; i++)); do
+                run window "$verb" --orientation vertical || break
+              done
+              ;;
+            "skip "*)
+              note "''${step#skip }"
+              ;;
+          esac
         '';
       };
 

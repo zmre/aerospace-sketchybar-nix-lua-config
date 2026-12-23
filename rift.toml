@@ -464,12 +464,21 @@ workspace = "V"
 # (h_tiles[1, 2, 3] + join-with right on 2 -> h_tiles[1, v_tiles[2, 3]]).  Rift's join_window
 # gives the new container the join direction's own orientation (-> h[1, h[2, 3]]).  pwrift-join
 # runs join_window and then flips the new container (Alt+Slash's toggle_orientation), so these
-# keys end up where AeroSpace did.  It only flips a container the join just created: a plain
-# ["join_window", "toggle_orientation"] sequence can't check, and would rotate the surrounding
-# container (or the whole workspace) when there's no neighbor to join, or when the join merges
-# into an existing container or a stack instead of making a new pair.  Those cases now get the
-# plain join and nothing else, and a floating window gets nothing at all.  It goes through
-# rift-cli, so it's a little slower than a built-in command.
+# keys end up where AeroSpace did.  It only flips a container the join just created.  A plain
+# ["join_window", "toggle_orientation"] sequence can't check that, and would rotate the
+# surrounding container (or the whole workspace) when there's no neighbor to join, or when the
+# join merges into an existing container or a stack instead of making a new pair.  Those cases
+# now get the plain join and nothing else, and a floating window gets nothing at all.
+#
+# After a flip it also sizes the new pair the way join-with did.  If the pair has one neighbor,
+# the two split the space in the ratio the join target and that neighbor had before, so equal
+# thirds become 50/50.  With two or more neighbors it runs balance, which evens out every window
+# on the workspace and undoes manual resizes there.  In a vertical column Rift only resizes in 5%
+# steps, so the pair lands within 2.5% of the screen height.  Sizes stay as Rift left them after
+# Rift's "down" join in a row (which joins the next window over), and wherever Rift's resize would
+# move a different pair.  When it skips for that second reason, or a resize or balance fails, the
+# join and flip stay and pwrift-join adds one line to ~/Library/Logs/pwrift/pwrift-join.log.  It
+# goes through rift-cli, so it's a little slower than a built-in command.
 "Alt + Ctrl + H" = { exec = ["PWRIFTJOINBIN", "left"] }
 "Alt + Ctrl + J" = { exec = ["PWRIFTJOINBIN", "down"] }
 "Alt + Ctrl + K" = { exec = ["PWRIFTJOINBIN", "up"] }

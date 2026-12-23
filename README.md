@@ -70,17 +70,28 @@ What's in the flake for it:
 | `packages.rift-lua`               | [rift.lua](https://github.com/acsandmann/rift.lua) built against Lua 5.5, patched (see `patches/`)          |
 | `packages.rift-config`            | `rift.toml` with store paths filled in, validated at build time                                             |
 | `packages.pwrift`, `apps.pwrift`  | Everything together, plus the `pwrift` launcher and helper scripts                                          |
+| `homeManagerModules.pwrift`       | `hm-module.nix`: runs `pwrift` as a launchd agent (also `homeManagerModules.default`)                       |
 | `rift-displays.nix`               | Display name to UUID map for per-display gaps (fill in with `pwrift-displays`)                              |
 | `scripts/validate-rift-config.py` | Build-time check: rift-docs JSON schema plus the startup checks Rift runs that the schema can't express     |
 
 ### Prerequisites
 
-1. **Displays have separate Spaces.** Rift requires it. System Settings > Desktop & Dock > Mission Control > "Displays have separate Spaces": turn it on, then log out and back in (macOS only applies it at login). `pwrift` checks `defaults read com.apple.spaces spans-displays` and refuses to start while it's still off.
-2. **Accessibility.** System Settings > Privacy & Security > Accessibility: allow `Rift.app`. If you launch from a terminal, macOS may attribute the request to the terminal app, so that may need the toggle instead. To find the bundle to add with the `+` button, run `nix build .#rift` and use `result/Applications/Rift.app`.
-3. **macOS 27.3: System & App Protection Override.** On 27.3 Rift also needs to be allowed under Privacy & Security > "System & App Protection Override". Add `Rift.app` the same way.
-4. **Automation (first use).** The service-mode `f` (new Finder window) and volume keys go through `osascript`, so expect a one-time prompt to let it control Finder / System Events.
+`pwrift` runs Rift from `~/Applications/Rift.app`, a copy of the signed bundle from the store. Every `pwrift` run creates or refreshes that copy before it does anything else, and permissions go to that copy. `/nix` is a separate volume mounted `nobrowse`, which LaunchServices and Spotlight don't index, so System Settings doesn't reliably handle an app inside `/nix/store`. nix-darwin copies apps to `/Applications/Nix Apps` for the same reason.
 
-The bundle is never modified (no fixup, no wrapping), and macOS keys these grants to the app's signature and designated requirement (`identifier "git.acsandmann.rift"` plus its certificate), not to a path. A rebuild that changes the store path shouldn't need re-granting; a new Rift release signed with a different certificate would.
+The Spaces setting needs a logout, so go in this order:
+
+1. **Create the app.** Run `nix run .#pwrift` once. While "Displays have separate Spaces" is still off, `pwrift` copies the app and then stops at its Spaces check. `pwrift --sync-only` does only the copy. With the home-manager module, switching does this step (see [As a launchd agent](#as-a-launchd-agent-home-manager)).
+2. **Grant permissions to `~/Applications/Rift.app`.** In System Settings > Privacy & Security, add it under Accessibility and, on macOS 27.3, under "System & App Protection Override". In the `+` file dialog, press Cmd-Shift-G and paste `~/Applications/Rift.app`.
+3. **Remove entries added while debugging.** In both lists, delete any `Rift.app` inside `/nix/store`, the bare `rift` binary, and your terminal (Rex / Rex Server, Ghostty, and so on). Don't leave a terminal granted. Every command you run in it would get the same access.
+4. **Turn on "Displays have separate Spaces".** It's in System Settings > Desktop & Dock > Mission Control. Rift requires it, and macOS only applies it at login, so log out and back in. `pwrift` checks `defaults read com.apple.spaces spans-displays` and won't start Rift while it's off.
+5. **Run `pwrift` again.** With the module, the agent starts it at login instead.
+6. **Automation (first use).** The service-mode `f` (new Finder window) and volume keys go through `osascript`, so expect a one-time prompt to let it control Finder / System Events.
+
+If a permission is missing, Rift shows an alert and waits.
+
+`pwrift` manages `~/Applications/Rift.app`. Each run compares it with the pinned bundle (the main executable and the signature's `CodeResources`), replaces it with a `ditto` copy when they differ, and checks the result with `codesign --verify --deep --strict`. It never changes anything inside the bundle, and it refuses to replace a `Rift.app` whose bundle identifier isn't `git.acsandmann.rift`. macOS keys the grants to the app's designated requirement (`identifier "git.acsandmann.rift"` plus its certificate), not to its path, so a rebuild or version bump that replaces the copy shouldn't need re-granting. A release signed with a different certificate would. Set `PWRIFT_APP_DIR` to keep the copy somewhere other than `~/Applications`.
+
+Don't also install `pkgs.rift` or another `Rift.app` (Homebrew, `home.packages`, `environment.systemPackages`). A second bundle with the same identifier confuses LaunchServices and TCC about which app the grants belong to. `packages.pwrift` has the CLIs and scripts but no `Rift.app`.
 
 ### Running it
 
@@ -88,29 +99,47 @@ The bundle is never modified (no fixup, no wrapping), and macOS keys these grant
 nix run .#pwrift
 ```
 
-Like `pwaerospace`, this stops AeroSpace, SketchyBar, JankyBorders, and any running Rift, then runs Rift in the foreground with `share/rift.toml`. Rift starts JankyBorders and SketchyBar itself (`run_on_start`). Their output goes to `~/Library/Logs/pwrift/{borders,sketchybar}.log` (the previous run's logs are kept as `.log.1`), because Rift captures the output of everything it runs. Ctrl-C stops Rift.
+Like `pwaerospace`, this stops AeroSpace, SketchyBar, JankyBorders, and any running Rift, then starts Rift with `share/rift.toml` and stays in the foreground until Rift exits. It launches `~/Applications/Rift.app` through LaunchServices (`open -n -W -a`) rather than running the binary, which makes Rift its own responsible process. If a terminal ran the binary directly, macOS would check the terminal's permissions instead of Rift's. Ctrl-C, closing the terminal, or a SIGTERM to `pwrift` stops Rift through `pwrift-stop`.
 
-Use `pwrift`, not `rift service install` / `rift-cli service ...`: Rift's own launchd service wouldn't get this config or the `PATH` this setup needs.
+Rift starts JankyBorders and SketchyBar itself (`run_on_start`) and captures the output of everything it runs, so everything logs to `~/Library/Logs/pwrift/`:
 
-From home-manager, the same shape as the AeroSpace agent. Disable `com.zmre.aerospace-sketchy` first or the two will fight over the windows (and KeepAlive will keep restarting the loser):
+- `rift.log` and `rift.err.log`: Rift itself
+- `sketchybar.log` and `borders.log`: SketchyBar and JankyBorders
+
+Each start keeps the previous run's logs as `.log.1`.
+
+`pwrift --sync-only` creates or refreshes `~/Applications/Rift.app`, prints where it is, and exits without stopping or starting anything.
+
+Use `pwrift`, not `rift service install` / `rift-cli service ...`. Rift's own launchd service wouldn't get this config or the `PATH` this setup needs.
+
+`hot_reload` is on, but the config is an immutable store path, so a rebuild produces a new file and Rift has to be restarted. Run `nix run .#pwrift` again. With the module, switching reloads the agent (a rebuilt config changes its command line), and `launchctl kickstart -k gui/$(id -u)/com.zmre.rift-sketchy` restarts it.
+
+#### As a launchd agent (home-manager)
+
+The flake exports a home-manager module that runs `pwrift --launchd` as the launchd agent `com.zmre.rift-sketchy`. Add the flake as an input under any name, `rift-sketchy` here:
 
 ```nix
-  launchd.agents."com.zmre.rift-sketchy" = {
-    enable = true;
-    config = {
-      Label = "com.zmre.rift-sketchy";
-      # However you bring this flake in; e.g. inputs.aerospace-sketchy.packages.${pkgs.stdenv.hostPlatform.system}.pwrift
-      ProgramArguments = ["${pwrift}/bin/pwrift"];
-      RunAtLoad = true;
-      KeepAlive = true;
-      # Rift's own logging.  launchd doesn't expand ~, so spell out the home directory.
-      StandardOutPath = "/Users/<you>/Library/Logs/pwrift/rift.log";
-      StandardErrorPath = "/Users/<you>/Library/Logs/pwrift/rift.err.log";
-    };
-  };
+  inputs.rift-sketchy.url = "github:zmre/aerospace-sketchybar-nix-lua-config/rift";
 ```
 
-`hot_reload` is on, but the config is an immutable store path, so a rebuild produces a new file and Rift has to be restarted (`nix run .#pwrift` again, or `launchctl kickstart -k gui/$(id -u)/com.zmre.rift-sketchy`).
+Then in your home-manager config:
+
+```nix
+  imports = [inputs.rift-sketchy.homeManagerModules.pwrift];
+  services.pwrift.enable = true;
+```
+
+When enabled, the module:
+
+- adds `packages.pwrift` (the `pwrift*` scripts and the CLIs, no `Rift.app`) to `home.packages`. A `pwrift` you already have in `environment.systemPackages` or `home.packages` is then redundant, so remove it.
+- runs `pwrift --sync-only` on every switch, before home-manager (re)loads the agent, so the agent always starts a current `~/Applications/Rift.app`.
+- starts the agent at login and restarts it when Rift exits on its own (`KeepAlive = { SuccessfulExit = false; }`). `pwrift`'s own messages go to `~/Library/Logs/pwrift/pwrift.log` and `pwrift.err.log`, next to Rift's logs.
+
+Order of operations: switch (which creates `~/Applications/Rift.app`), grant permissions to it (steps 2 and 3 above), turn on "Displays have separate Spaces", then log out and back in. The agent starts Rift at login. While Separate Spaces is off, the agent exits cleanly at its Spaces check instead of restart-looping, and RunAtLoad tries again at the next login. If Separate Spaces is already on when you switch, the agent starts Rift right away, and Rift shows its permissions alert until you grant them.
+
+Remove or disable any AeroSpace agent first. Each launcher stops the other's window manager, so two kept-alive agents would keep killing each other. The module fails the build while home-manager's `launchd.agents."com.zmre.aerospace-sketchy"` is enabled or, with home-manager inside nix-darwin, while nix-darwin defines `launchd.agents."com.zmre.pwaerospace"` or `launchd.user.agents."com.zmre.pwaerospace"`. It also fails on anything but macOS, so a module shared with NixOS hosts can import it and set `services.pwrift.enable = pkgs.stdenv.hostPlatform.isDarwin;`.
+
+To stop it, run `launchctl bootout gui/$(id -u)/com.zmre.rift-sketchy` (until the next login), or set `services.pwrift.enable = false` and switch. Because of KeepAlive, a bare `pwrift-stop` or quitting Rift gets Rift restarted. Running `nix run .#pwrift` while the agent is loaded stops the agent's Rift, and the restarted agent then stops yours, so boot the agent out first.
 
 ### Per-display gaps: rift-displays.nix
 
@@ -124,8 +153,8 @@ That prints each display with its Rift index (the Alt+Z/X/C order), name, and UU
 
 ### Switching back to AeroSpace
 
-1. Stop Rift: Ctrl-C in its terminal, or `launchctl bootout gui/$(id -u)/com.zmre.rift-sketchy` (and disable the agent in home-manager).
-2. Run `pwrift-stop` (from `nix shell .#pwrift`). Don't use `killall rift`: Rift's crash-recovery helper (`rift --recover-windows`) has the same process name and is what brings windows parked on hidden workspaces back on screen. `pwrift-stop` stops only the daemon, SketchyBar, and JankyBorders, and leaves the helper alone.
+1. Stop Rift: Ctrl-C in its terminal, or `launchctl bootout gui/$(id -u)/com.zmre.rift-sketchy` (and set `services.pwrift.enable = false`). Both run `pwrift-stop`.
+2. If anything is left, run `pwrift-stop` (from `nix shell .#pwrift`). Don't use `killall rift`: Rift's crash-recovery helper (`rift --recover-windows`) has the same process name and is what brings windows parked on hidden workspaces back on screen. `pwrift-stop` stops only the daemon, SketchyBar, and JankyBorders, and leaves the helper alone.
 3. `nix run .#pwaerospace` (or re-enable its launchd agent).
 4. Optional: AeroSpace recommends turning "Displays have separate Spaces" back off (log out again).
 
@@ -144,8 +173,10 @@ That prints each display with its Rift index (the Alt+Z/X/C order), name, and UU
 
 ### Trial checklist
 
-- [ ] "Displays have separate Spaces" on, logged out and back in; Accessibility (and on 27.3, System & App Protection Override) granted to Rift.app
-- [ ] `nix run .#pwrift` starts; bar shows workspaces with app icons; borders are drawn
+- [ ] `~/Applications/Rift.app` exists (`pwrift` run once, or the module switched in); Accessibility (and on 27.3, System & App Protection Override) granted to that app, with no leftover entries for a `/nix/store` copy, the bare `rift` binary, or a terminal
+- [ ] "Displays have separate Spaces" on, logged out and back in
+- [ ] `nix run .#pwrift` (or the agent at login) starts Rift with no permissions alert; bar shows workspaces with app icons; borders are drawn
+- [ ] With the agent: `~/Library/Logs/pwrift/pwrift.log` shows one start per login, not a restart loop, and quitting Rift gets it restarted
 - [ ] Alt+letter / Alt+digit switches; Alt+Shift+letter moves the window and follows; Alt+Tab goes back and forth
 - [ ] Clicking a workspace in the bar switches to it
 - [ ] New windows land per the app rules (Slack/Messages/Signal on M, Safari on B, mail on E, and so on)
@@ -158,11 +189,11 @@ That prints each display with its Rift index (the Alt+Z/X/C order), name, and UU
 - [ ] Service mode: `r` resets, `f` opens Finder, Up/Down/Shift+Down change volume, Esc leaves
 - [ ] `pwrift-displays` output pasted into `rift-displays.nix`; gaps on the built-in and RODE_RCV look right after a rebuild
 - [ ] Unplug/replug a display and sleep/wake: windows and bar recover
-- [ ] Stop Rift with Ctrl-C (or `pwrift-stop`): windows on hidden workspaces come back on screen; switching back to AeroSpace works
+- [ ] Stop Rift with Ctrl-C (or `launchctl bootout` for the agent): windows on hidden workspaces come back on screen; switching back to AeroSpace works
 
 ### Updates
 
-`update.sh` bumps the Rift pin the same way it bumps AeroSpace: it reads the latest release tag from GitHub's redirect, prefetches `rift-app-universal-macos-<version>.tar.gz`, and rewrites `rift-version.nix`. It leaves the pin alone if the release has no asset by that name. It then builds `.#pwrift` as well, so a release that rejects `rift.toml`, or a rift-docs schema change, fails there. `nix flake update` also moves `rift-lua` and `rift-docs`. If the rift.lua patch stops applying, check whether upstream fixed those issues.
+`update.sh` bumps the Rift pin the same way it bumps AeroSpace: it reads the latest release tag from GitHub's redirect, prefetches `rift-app-universal-macos-<version>.tar.gz`, and rewrites `rift-version.nix`. It leaves the pin alone if the release has no asset by that name. It then builds `.#pwrift` as well, so a release that rejects `rift.toml`, or a rift-docs schema change, fails there. After a bump, the next `pwrift` run (or switch, with the module) replaces `~/Applications/Rift.app`. `nix flake update` also moves `rift-lua` and `rift-docs`. If the rift.lua patch stops applying, check whether upstream fixed those issues.
 
 ## TODO
 

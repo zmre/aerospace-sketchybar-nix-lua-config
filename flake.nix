@@ -545,11 +545,102 @@
       rift-launcher = pkgs.writeShellApplication {
         name = "pwrift";
         text = ''
+          # --sync-only: just install/refresh the app below and exit.
+          # --launchd: run under the home-manager agent (hm-module.nix), whose
+          # KeepAlive only restarts on a non-zero exit.
+          mode=interactive
+          case "$#:''${1:-}" in
+            0:) ;;
+            1:--sync-only) mode=sync-only ;;
+            1:--launchd) mode=launchd ;;
+            *)
+              echo "usage: pwrift [--sync-only | --launchd]" >&2
+              exit 2
+              ;;
+          esac
+
+          # Permissions have to be granted to an app on the root volume: /nix
+          # is a separate volume mounted nobrowse, which System Settings and
+          # LaunchServices don't handle reliably (nix-darwin copies apps to
+          # "/Applications/Nix Apps" for the same reason).  So run Rift from a
+          # byte-for-byte copy of the signed bundle at a fixed path.  Its
+          # designated requirement doesn't involve the path, so grants survive
+          # the copy being replaced.  Done before the Spaces check so the
+          # permissions can be granted before the logout that check asks for.
+          store_app="${pkgs.rift}/Applications/Rift.app"
+          app_dir="''${PWRIFT_APP_DIR:-$HOME/Applications}"
+          app="$app_dir/Rift.app"
+          staged="$app_dir/.Rift.app.pwrift-new"
+
+          remove_bundle() {
+            if [ -L "$1" ]; then
+              /bin/rm -f "$1"
+            elif [ -e "$1" ]; then
+              # Anything ditto'd from the store keeps its read-only modes.
+              /bin/chmod -R u+w "$1"
+              /bin/rm -rf "$1"
+            fi
+          }
+
+          sync_app() {
+            # The main executable plus the seal covering the rest of the bundle.
+            if [ ! -L "$app" ] &&
+              /usr/bin/cmp -s "$store_app/Contents/MacOS/rift" "$app/Contents/MacOS/rift" &&
+              /usr/bin/cmp -s "$store_app/Contents/_CodeSignature/CodeResources" "$app/Contents/_CodeSignature/CodeResources"; then
+              if /usr/bin/codesign --verify --deep --strict "$app"; then
+                return 0
+              fi
+              echo "pwrift: $app fails codesign --verify (see above); replacing it" >&2
+            fi
+
+            # Never delete someone else's app.
+            if [ -e "$app" ] || [ -L "$app" ]; then
+              local id
+              # On failure PlistBuddy prints its error to stdout, so drop that.
+              id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist" 2>/dev/null) || id=""
+              if [ "$id" != "git.acsandmann.rift" ]; then
+                echo "pwrift: $app isn't Rift (CFBundleIdentifier: ''${id:-none}), so not replacing it." >&2
+                echo "pwrift: move it out of the way, or set PWRIFT_APP_DIR to keep Rift.app somewhere else." >&2
+                exit 1
+              fi
+            fi
+
+            echo "pwrift: copying Rift ${pkgs.rift.version} to $app"
+            /bin/mkdir -p "$app_dir"
+            # Copy and check next to the destination, then swap it in, so a
+            # failed or interrupted copy never leaves a broken Rift.app.
+            remove_bundle "$staged"
+            /usr/bin/ditto "$store_app" "$staged"
+            # Modes aren't part of the signature seal; nothing inside changes.
+            /bin/chmod -R u+w "$staged"
+            if ! /usr/bin/codesign --verify --deep --strict "$staged"; then
+              remove_bundle "$staged"
+              echo "pwrift: the copy of $store_app fails codesign --verify; $app left as it was." >&2
+              exit 1
+            fi
+            remove_bundle "$app"
+            /bin/mv "$staged" "$app"
+          }
+
+          sync_app
+          echo "pwrift: Rift ${pkgs.rift.version} runs from $app"
+          echo "pwrift: grant Accessibility and System & App Protection Override to that app, not to a copy in /nix/store or to your terminal"
+          if [ "$mode" = sync-only ]; then
+            exit 0
+          fi
+
           # Rift needs each display to have its own Spaces.  spans-displays = 1
           # means "Displays have separate Spaces" is off.
           if [ "$(/usr/bin/defaults read com.apple.spaces spans-displays 2>/dev/null || echo 0)" = "1" ]; then
             echo "pwrift: Rift needs \"Displays have separate Spaces\" turned on:" >&2
             echo "  System Settings > Desktop & Dock > Mission Control > Displays have separate Spaces" >&2
+            if [ "$mode" = launchd ]; then
+              # A clean exit, so KeepAlive doesn't respawn this every few
+              # seconds until logout.  RunAtLoad starts it again at the next
+              # login, which is also when the setting takes effect.
+              echo "macOS only applies that at login; this agent starts Rift at the next login." >&2
+              exit 0
+            fi
             echo "macOS only applies that at login, so log out and back in, then run pwrift again." >&2
             exit 1
           fi
@@ -557,28 +648,68 @@
           user="''${USER:-$(/usr/bin/id -un)}"
           log_dir="$HOME/Library/Logs/pwrift"
           /bin/mkdir -p "$log_dir"
-          # Keep the previous session's pwrift-detach logs; drop the one before
-          # that.  Only these two: a launchd job's StandardOutPath in the same
-          # directory is held open by launchd and must not be renamed.
-          for log in "$log_dir/borders.log" "$log_dir/sketchybar.log"; do
+          # Keep the previous session's logs (Rift's own, and pwrift-detach's);
+          # drop the one before that.  Only these: a launchd job's
+          # StandardOutPath in the same directory (pwrift.log, hm-module.nix)
+          # is held open by launchd and must not be renamed.
+          for log in "$log_dir/rift.log" "$log_dir/rift.err.log" "$log_dir/borders.log" "$log_dir/sketchybar.log"; do
             if [ -e "$log" ]; then
               /bin/mv -f "$log" "$log.1"
             fi
           done
-          export PWRIFT_LOG_DIR="$log_dir"
 
           echo "pwrift: stopping AeroSpace, SketchyBar, JankyBorders, and any running Rift..."
           /usr/bin/killall -q AeroSpace aerospace || true
           ${pwrift-stop}/bin/pwrift-stop --quiet
 
           # aerospace.toml's [exec.env-vars] PATH.  Rift passes its environment
-          # to everything it runs, so set it here before exec.
-          export PATH="${riftBinPath}:/run/current-system/sw/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/Users/$user/.nix-profile/bin:/etc/profiles/per-user/$user/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:''${PATH:-}"
+          # to everything it runs, so hand this to it with open --env.
+          rift_path="${riftBinPath}:/run/current-system/sw/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/Users/$user/.nix-profile/bin:/etc/profiles/per-user/$user/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:''${PATH:-}"
 
-          echo "pwrift: launching Rift ${pkgs.rift.version} from ${pkgs.rift}/Applications/Rift.app"
+          echo "pwrift: launching Rift ${pkgs.rift.version} from $app"
           echo "pwrift: config ${rift-config}/share/rift.toml"
-          echo "pwrift: SketchyBar and JankyBorders log to $log_dir"
-          exec ${pkgs.rift}/Applications/Rift.app/Contents/MacOS/rift --config ${rift-config}/share/rift.toml
+          echo "pwrift: Rift, SketchyBar, and JankyBorders log to $log_dir"
+
+          # Through LaunchServices instead of exec, so Rift is its own
+          # responsible process: macOS then checks Rift's permissions, not
+          # those of the terminal (or whatever else) that started pwrift.
+          # Rift isn't pwrift's child, so stop it explicitly on Ctrl-C,
+          # terminal close, or launchd's SIGTERM.  --quiet because after a
+          # hangup there's no terminal left to print to.
+          open_pid=""
+          # Called only from the traps below, which shellcheck misses here.
+          # shellcheck disable=SC2329
+          stop_rift() {
+            trap "" INT TERM HUP
+            echo "pwrift: stopping Rift..." || true
+            ${pwrift-stop}/bin/pwrift-stop --quiet || true
+            if [ -n "$open_pid" ]; then
+              kill "$open_pid" 2>/dev/null || true
+              wait "$open_pid" 2>/dev/null || true
+            fi
+            exit "$1"
+          }
+          trap "stop_rift 130" INT
+          trap "stop_rift 143" TERM
+          trap "stop_rift 129" HUP
+          /usr/bin/open -n -W -a "$app" \
+            --env "PATH=$rift_path" \
+            --env "PWRIFT_LOG_DIR=$log_dir" \
+            --stdout "$log_dir/rift.log" \
+            --stderr "$log_dir/rift.err.log" \
+            --args --config ${rift-config}/share/rift.toml &
+          open_pid=$!
+          status=0
+          wait "$open_pid" || status=$?
+          if [ "$mode" = launchd ]; then
+            # Rift ended on its own (crash, quit, a bare pwrift-stop), not
+            # through the traps above: exit non-zero so launchd restarts it.
+            echo "pwrift: Rift exited (open status $status); exiting non-zero so launchd restarts it" >&2
+            if [ "$status" = 0 ]; then
+              status=1
+            fi
+          fi
+          exit "$status"
         '';
       };
 
@@ -638,5 +769,12 @@
           pwrift-displays
         ];
       };
-    });
+    })
+    // {
+      # Runs pwrift as a launchd agent; see README "Rift (trial)".
+      homeManagerModules = rec {
+        pwrift = import ./hm-module.nix self;
+        default = pwrift;
+      };
+    };
 }

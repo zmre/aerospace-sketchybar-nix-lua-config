@@ -1298,43 +1298,57 @@
             timeout = 5;
             # Right-click: straight to the pane that most needs you.
             actions.rightClick = "${pwrift-bar-agents}/bin/pwrift-bar-agents --jump-first";
-            popup = {
+            popup = let
+              columns = [
+                {
+                  field = "where";
+                  title = "SESSION › TAB";
+                  width = 200;
+                }
+                {
+                  field = "project";
+                  title = "PROJECT";
+                  width = 120;
+                }
+                {
+                  field = "doing";
+                  title = "DOING";
+                  width = 280;
+                }
+                {
+                  field = "age";
+                  title = "AGE";
+                  width = 52;
+                  alignment = "trailing";
+                }
+              ];
+              aligned = column: lib.optionalAttrs (column ? alignment) {inherit (column) alignment;};
+              dotWidth = 22;
+              spacing = 4;
+              paddingHorizontal = 12;
+              borderWidth = 2;
+            in {
               # Refresh the rows each time the popup opens: any popup action
               # reruns the widget's command.
               onOpen = "true";
+              # Grow leftward from the robot so the wide table stays on screen.
+              alignment = "trailing";
               style = {
-                paddingHorizontal = 12;
+                inherit paddingHorizontal spacing;
                 paddingVertical = 10;
-                spacing = 4;
+                # Popups are 360 pt wide unless told otherwise, and StableBar
+                # clips a wider row on both sides, so size the popup to the
+                # table: the dot, every column, the gaps between them (spacing
+                # applies at every level), the padding, and the border.
+                width =
+                  dotWidth
+                  + lib.foldl' (sum: column: sum + column.width) 0 columns
+                  + spacing * builtins.length columns
+                  + 2 * (paddingHorizontal + borderWidth);
               };
               layout = {
                 type = "column";
-                children = let
-                  columns = [
-                    {
-                      field = "where";
-                      title = "SESSION › TAB";
-                      width = 200;
-                    }
-                    {
-                      field = "project";
-                      title = "PROJECT";
-                      width = 120;
-                    }
-                    {
-                      field = "doing";
-                      title = "DOING";
-                      width = 280;
-                    }
-                    {
-                      field = "age";
-                      title = "AGE";
-                      width = 52;
-                      alignment = "trailing";
-                    }
-                  ];
-                  aligned = column: lib.optionalAttrs (column ? alignment) {inherit (column) alignment;};
-                in [
+                children = [
                   {
                     # Set after Rex refused to switch sessions (Remote Control
                     # off); gone once a jump gets through.
@@ -1353,7 +1367,7 @@
                         {
                           type = "text";
                           text = " ";
-                          style.width = 22;
+                          style.width = dotWidth;
                         }
                       ]
                       ++ map (column:
@@ -1382,7 +1396,7 @@
                           {
                             type = "field";
                             field = "dot";
-                            style.width = 22;
+                            style.width = dotWidth;
                           }
                         ]
                         ++ map (column:

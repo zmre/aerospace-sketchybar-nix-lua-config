@@ -6,7 +6,7 @@
 # [settings.layout.gaps.per_display."<UUID>"] table in the generated rift.toml.
 # Entries left null just get the global gaps.
 {
-  "Built-in Retina Display" = null;
+  "Built-in Retina Display" = "37D8832A-2D66-02CA-B9F7-8F30A301B230";
   "LG Ultra HD" = null;
   "LG UltraFine" = null;
   "RODE_RCV" = null;

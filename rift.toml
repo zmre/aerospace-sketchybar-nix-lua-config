@@ -443,6 +443,12 @@ workspace = "V"
 # toggle layout for focused window between floating and tiling
 "Alt + T" = "toggle_window_floating"
 
+# AeroSpace: join-with put the pair in a container *perpendicular* to its parent
+# (h_tiles[1, 2, 3] + join-with right on 2 -> h_tiles[1, v_tiles[2, 3]]).  Rift's join_window
+# gives the new container the join direction's own orientation (-> h[1, h[2, 3]]), so follow it
+# with Alt+Slash, which flips the focused window's container, to get the stacked pair.  Not
+# chained into one key on purpose: with no neighbor in that direction the join does nothing, but
+# toggle_orientation would still flip the surrounding container.
 "Alt + Ctrl + H" = { join_window = "left" }
 "Alt + Ctrl + J" = { join_window = "down" }
 "Alt + Ctrl + K" = { join_window = "up" }
